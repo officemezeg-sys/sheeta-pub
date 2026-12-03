@@ -268,7 +268,7 @@ function openM(fn){M.push(fn);paintM()}
 function paintM(){const m=$('#modal'),b=$('#mbody');if(!M.length){m.hidden=true;b.innerHTML='';lastFn=null;return}const fn=M[M.length-1],k=fn===lastFn?snap(b):null;b.innerHTML=fn();if(k)rest(b,k);if(m.hidden){m.hidden=false;const f=b.querySelector('input,select,textarea,button:not(.x)');if(f&&!narrow.matches)f.focus({preventScroll:true})}lastFn=fn}
 const closeM=()=>{M.pop();paintM()},closeAll=()=>{M.length=0;paintM()};
 function render(){if(raf)return;raf=requestAnimationFrame(()=>{raf=0;draw()})}
-function installCard(){if(standalone()||isMgr())return '';let dis=false;try{dis=localStorage.getItem('sheeta.noinstall')==='1'}catch(e){}if(dis)return '';
+function installCard(){if(standalone()||(ME&&ME.r==='kiosk'))return '';let dis=false;try{dis=localStorage.getItem('sheeta.noinstall')==='1'}catch(e){}if(dis)return '';
  if(installEv)return `<div class="note"><b>אפשר להתקין את האפליקציה בטלפון</b><span class="sp"></span><button class="btn sm y" data-act="install">התקנה</button><button class="btn sm" data-act="noinstall">לא עכשיו</button></div>`;
  if(isIOS)return `<div class="note"><span><b>להוספה למסך הבית:</b> בספארי לוחצים על כפתור השיתוף (ריבוע עם חץ למעלה), ואז על "הוספה למסך הבית".</span><span class="sp"></span><button class="btn sm" data-act="noinstall">הבנתי</button></div>`;
  return ''}
@@ -296,7 +296,7 @@ function draw(){
 }
 
 /* ---------- sign-in ---------- */
-function vLogin(){return `<div class="auth"><div class="tc authcard"><div><h1>כניסה</h1><p class="mute" style="margin:6px 0 0">${mgrLogin?'מספר הטלפון והסיסמה של המנהל.':'מספר הטלפון שלך והקוד בן 4 הספרות שקיבלת מהמנהל.'}</p></div>
+function vLogin(){return `${installCard()}<div class="auth"><div class="tc authcard"><div><h1>כניסה</h1><p class="mute" style="margin:6px 0 0">${mgrLogin?'מספר הטלפון והסיסמה של המנהל.':'מספר הטלפון שלך והקוד בן 4 הספרות שקיבלת מהמנהל.'}</p></div>
  <form data-form="login" class="stack-f"><label>מספר טלפון<input name="phone" id="lg-p" type="tel" inputmode="tel" autocomplete="tel" dir="ltr" required placeholder="050-0000000"></label>
  <label>${mgrLogin?'סיסמה':'קוד'}<input name="code" id="lg-c" type="password" ${mgrLogin?'autocomplete="current-password"':'inputmode="numeric" maxlength="4" autocomplete="one-time-code"'} dir="ltr" required></label>
  <button class="btn y big">כניסה</button></form>
@@ -330,7 +330,7 @@ function vNow(){
  const feed=[];for(const p of Object.values(S.log))if(p&&p.t)feed.push({at:p.at,w:who(p),t:p.t,k:p.cat||'כללי'});
  for(const[id,e]of staffList(true))for(const p of punches(id))if(p.note&&p.out&&p.out>now-10*864e5)feed.push({at:p.out,w:e.name,t:p.note,k:'סוף משמרת'});
  feed.sort((a,b)=>b.at-a.at);
- return `<div class="hd"><div><h1>מה קורה בפאב עכשיו</h1><div class="mute">${dayLabel(td)}</div></div></div>
+ return `${installCard()}<div class="hd"><div><h1>מה קורה בפאב עכשיו</h1><div class="mute">${dayLabel(td)}</div></div></div>
  <div class="g2"><div class="tc"><div class="hd" style="margin:0"><h2>במשמרת עכשיו</h2><span class="pill ${ins.length?'ok':''}">${ins.length}</span></div>
   <div class="rack">${rack||'<div class="empty">אף אחד לא במשמרת כרגע</div>'}</div>
   ${outs.length?`<div class="hd" style="margin:0"><select id="qin" aria-label="עובד להחתמה" style="flex:1 1 180px">${outs.map(([id,e])=>`<option value="${esc(id)}">${esc(e.name)}</option>`).join('')}</select><button class="btn g" data-act="qin">החתמת כניסה</button></div>`:''}</div>
