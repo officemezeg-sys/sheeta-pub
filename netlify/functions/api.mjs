@@ -23,16 +23,25 @@ const json = (data, status = 200) => new Response(JSON.stringify(data), {
 })
 
 /* ---------- storage ---------- */
-async function read(key) { const r = await store().getWithMetadata(key, { type: 'json' }); return r ? r.data : null }
+async function retry(fn) {
+  for (let i = 0; ; i++) {
+    try { return await fn() } catch (e) {
+      if (e instanceof HttpError || i >= 2) throw e
+      console.error('blobs retry', i + 1, e && e.message)
+      await new Promise(r => setTimeout(r, 150 * (i + 1) + Math.random() * 150))
+    }
+  }
+}
+async function read(key) { const r = await retry(() => store().getWithMetadata(key, { type: 'json' })); return r ? r.data : null }
 // Read-modify-write with an etag check, so two phones writing at once never overwrite each other.
 // fn returns the new document, or undefined to leave it unchanged. Throwing inside fn aborts.
 async function mutate(key, fn) {
   for (let i = 0; i < 8; i++) {
-    const cur = await store().getWithMetadata(key, { type: 'json' })
+    const cur = await retry(() => store().getWithMetadata(key, { type: 'json' }))
     const base = cur && cur.data ? cur.data : {}
     const next = await fn(structuredClone(base))
     if (next === undefined) return base
-    const res = await store().setJSON(key, next, cur ? { onlyIfMatch: cur.etag } : { onlyIfNew: true })
+    const res = await retry(() => store().setJSON(key, next, cur ? { onlyIfMatch: cur.etag } : { onlyIfNew: true }))
     if (res.modified) return next
     await new Promise(r => setTimeout(r, 40 + Math.random() * 160))
   }
@@ -63,11 +72,13 @@ const clean = (s, n) => String(s ?? '').trim().slice(0, n)
 const hash = (pw, salt, n = 120000) => crypto.pbkdf2Sync(String(pw), salt, n, 32, 'sha256').toString('hex')
 const eqHex = (a, b) => !!a && !!b && a.length === b.length && crypto.timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'))
 const normPhone = p => { let s = String(p || '').replace(/\D/g, ''); if (s.startsWith('972')) s = '0' + s.slice(3); return s }
+let _secret = null
 async function secret() {
-  const s = await read('sys/secret'); if (s && s.k) return s.k
+  if (_secret) return _secret
+  const s = await read('sys/secret'); if (s && s.k) return (_secret = s.k)
   const k = crypto.randomBytes(32).toString('hex')
   const res = await store().setJSON('sys/secret', { k }, { onlyIfNew: true })
-  return res.modified ? k : (await read('sys/secret')).k
+  return (_secret = res.modified ? k : (await read('sys/secret')).k)
 }
 async function sign(payload) {
   const k = await secret(), body = Buffer.from(JSON.stringify(payload)).toString('base64url')
@@ -564,8 +575,9 @@ export default async (req, context) => {
     return json(out)
   } catch (e) {
     if (e instanceof HttpError) return json({ error: e.message }, e.status)
-    console.error(e)
-    return json({ error: 'תקלה בשרת. נסו שוב בעוד רגע' }, 500)
+    console.error('api error', e)
+    const why = String((e && (e.name + ': ' + e.message)) || e).slice(0, 140)
+    return json({ error: 'תקלה בשרת. נסו שוב בעוד רגע (' + why + ')' }, 500)
   }
 }
 
