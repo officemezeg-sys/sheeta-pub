@@ -4,6 +4,7 @@
   "description": "Sheeta pub: time clock, shifts and pay for the staff. Installable web app on Netlify.",
   "type": "module",
   "dependencies": {
-    "@netlify/blobs": "^11.1.12"
+    "@netlify/blobs": "^11.1.12",
+    "web-push": "^3.6.7"
   }
 }

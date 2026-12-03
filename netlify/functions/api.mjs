@@ -9,6 +9,12 @@ const TZ = 'Asia/Jerusalem'
 let _store = null
 export function useStore(s) { _store = s } // for local tests
 const store = () => _store || (_store = getStore({ name: 'sheeta-pub', consistency: 'strong' }))
+let _wp = null
+const wp = async () => _wp || (_wp = (await import('web-push')).default)
+let _send = async (sub, body, opts) => (await wp()).sendNotification(sub, body, opts)
+export function usePush(fn) { _send = fn } // for local tests
+let ORIGIN = 'https://sheeta.app', BG = p => p // set per request
+const BGQ = []
 
 class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status } }
 const bad = (msg, status = 400) => { throw new HttpError(status, msg) }
@@ -168,6 +174,51 @@ async function state(sess, url) {
   }
 }
 
+/* ---------- manager notifications (Web Push to the installed app) ---------- */
+async function vapid() {
+  const v = await read('sys/vapid'); if (v && v.pub) return v
+  const k = (await wp()).generateVAPIDKeys(), n = { pub: k.publicKey, priv: k.privateKey }
+  const res = await store().setJSON('sys/vapid', n, { onlyIfNew: true })
+  return res.modified ? n : await read('sys/vapid')
+}
+async function notify(payload) {
+  const subs = (await read('push')) || {}, ids = Object.keys(subs)
+  if (!ids.length) return { sent: 0, failed: 0 }
+  const v = await vapid(), gone = []; let sent = 0, failed = 0
+  const opts = { TTL: 6 * 3600, urgency: 'high', vapidDetails: { subject: ORIGIN, publicKey: v.pub, privateKey: v.priv } }
+  await Promise.all(ids.map(async id => {
+    try { await _send(subs[id].sub, JSON.stringify(payload), opts); sent++ }
+    catch (e) { failed++; if (e && (e.statusCode === 404 || e.statusCode === 410)) gone.push(id); else console.error('push', e && e.statusCode, e && e.body) }
+  }))
+  if (gone.length) await mutate('push', d => { for (const id of gone) delete d[id]; return d })
+  return { sent, failed }
+}
+const hmIL = ms => { const p = parts(ms); return p.hour + ':' + p.minute }
+const dur = m => Math.floor(m / 60) + ':' + String(Math.round(m % 60)).padStart(2, '0')
+async function clockNote(eid, action, p, src) {
+  try {
+    const staff = (await read('staff')) || {}, name = (staff[eid] && staff[eid].name) || 'עובד'
+    let shift = ''
+    if (p.sid) { const s = ((await read('shifts/' + String(p.sid).slice(0, 7))) || {})[p.sid]; if (s) shift = s.role + ' ' + s.start + '–' + s.end }
+    const where = src === 'kiosk' ? 'בטאבלט' : ''
+    const body = action === 'in'
+      ? [hmIL(p.in), shift && 'משמרת ' + shift, where].filter(Boolean).join(' · ')
+      : [hmIL(p.out), dur((p.out - p.in) / 6e4) + ' שעות', p.tips ? 'טיפים ₪' + p.tips : '', where, p.ed ? 'שעה שתוקנה ידנית' : '', p.note ? '"' + p.note.slice(0, 80) + '"' : ''].filter(Boolean).join(' · ')
+    await notify({ title: (action === 'in' ? 'כניסה · ' : 'יציאה · ') + name, body, tag: 'clock-' + eid, url: '/#now' })
+  } catch (e) { console.error('notify', e) }
+}
+async function pushSub(sess, b) {
+  const sub = b.sub || {}, ep = String(sub.endpoint || '')
+  if (!/^https:\/\//.test(ep) || !sub.keys || !sub.keys.p256dh || !sub.keys.auth) bad('המנוי להתראות לא תקין')
+  const id = crypto.createHash('sha256').update(ep).digest('hex').slice(0, 20)
+  await mutate('push', d => { d[id] = { sub: { endpoint: ep, keys: { p256dh: String(sub.keys.p256dh), auth: String(sub.keys.auth) } }, at: Date.now(), ua: clean(b.ua, 120) }; return d })
+  return { id }
+}
+async function pushUnsub(sess, b) {
+  const id = crypto.createHash('sha256').update(String(b.endpoint || '')).digest('hex').slice(0, 20)
+  await mutate('push', d => { if (!d[id]) return undefined; delete d[id]; return d })
+}
+
 /* ---------- clock in / out ---------- */
 async function doClock(eid, action, o, src) {
   const staff = (await read('staff')) || {}
@@ -186,11 +237,12 @@ async function doClock(eid, action, o, src) {
       d[eid][pid] = { in: now, out: null, sid, src, note: '', tips: 0 }
       return d
     })
+    if (src !== 'mgr') BG(clockNote(eid, 'in', { in: now, sid }, src))
     return { pid, in: now }
   }
   if (action === 'out') {
     if (!openPid) bad('אין משמרת פתוחה', 409)
-    let out = now
+    let out = now, done = null
     if (o.out != null && o.out !== '') { out = Math.round(+o.out); if (!isFinite(out)) bad('שעת יציאה לא תקינה') }
     await mutate('time/' + openPid.slice(0, 7), d => {
       const p = d[eid] && d[eid][openPid]
@@ -200,8 +252,10 @@ async function doClock(eid, action, o, src) {
       if (out > now + 5 * 6e4) bad('אי אפשר להחתים יציאה בעתיד')
       p.out = out; p.note = clean(o.note, 600); p.tips = Math.max(0, Math.round(+o.tips || 0))
       p.ed = !!p.ed || Math.abs(out - now) > 10 * 6e4
+      done = { ...p }
       return d
     })
+    if (src !== 'mgr' && done) BG(clockNote(eid, 'out', done, src))
     return { out }
   }
   bad('פעולה לא מוכרת')
@@ -481,13 +535,21 @@ const ROUTES = {
   kioskrevoke: { roles: ['mgr'], fn: kioskRevoke },
   password: { roles: ['mgr'], fn: password },
   tpl: { roles: ['mgr'], fn: saveTpl },
+  pushkey: { roles: ['mgr'], fn: async () => ({ key: (await vapid()).pub }) },
+  pushsub: { roles: ['mgr'], fn: pushSub },
+  pushunsub: { roles: ['mgr'], fn: pushUnsub },
+  pushtest: { roles: ['mgr'], fn: () => notify({ title: 'התראת ניסיון', body: 'מעכשיו תקבל כאן התראה על כל כניסה ויציאה מהמשמרת', tag: 'test', url: '/#now' }) },
   roll: { roles: ['mgr'], fn: () => roll(true, false) },
 }
 
-export default async (req) => {
+export default async (req, context) => {
   try {
     const url = new URL(req.url), path = url.pathname.replace(/^\/api\/?/, '').replace(/\/$/, '')
     const body = async () => { try { const t = await req.text(); if (t.length > 20000) bad('הבקשה גדולה מדי', 413); return t ? JSON.parse(t) : {} } catch (e) { if (e instanceof HttpError) throw e; return {} } }
+    ORIGIN = url.origin.startsWith('https://') ? url.origin : 'https://sheeta.app'
+    BG = context && typeof context.waitUntil === 'function'
+      ? p => context.waitUntil(p)
+      : p => { BGQ.push(p) }
     if (req.method === 'GET' && path === 'status') return json({ setup: !!(await read('sys/manager')) })
     if (req.method === 'POST' && path === 'login') return json(await login(await body()))
     if (req.method === 'POST' && path === 'setup') return json(await setup(await body()))
@@ -497,7 +559,9 @@ export default async (req) => {
     const r = ROUTES[path]
     if (req.method !== 'POST' || !r) return json({ error: 'לא נמצא' }, 404)
     if (!r.roles.includes(sess.r)) return json({ error: 'אין הרשאה לפעולה הזו' }, 403)
-    return json((await r.fn(sess, await body())) || { ok: true })
+    const out = (await r.fn(sess, await body())) || { ok: true }
+    if (BGQ.length) { const q = BGQ.splice(0); await Promise.race([Promise.allSettled(q), new Promise(res => setTimeout(res, 4000))]) }
+    return json(out)
   } catch (e) {
     if (e instanceof HttpError) return json({ error: e.message }, e.status)
     console.error(e)

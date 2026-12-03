@@ -223,6 +223,25 @@ const allowedR=id=>{const e=S.staff[id]||{};return((e.roles&&e.roles.length)?e.r
 const canTake=(id,s)=>{const a=allowedR(id);return !a.length||a.includes(s.role)};
 const openFor=id=>{const now=NOW();return Object.entries(S.shifts).filter(([sid,s])=>s&&s.date&&shRange(s)[0]>now&&roster(sid).length<(+s.need||1)&&!roster(sid).includes(id)&&canTake(id,s)).sort((a,b)=>shRange(a[1])[0]-shRange(b[1])[0])};
 let TPL=null;
+const PUSH={ok:false,on:false,perm:'na'};
+const b64u=x=>{const p='='.repeat((4-x.length%4)%4),b=atob((x+p).replace(/-/g,'+').replace(/_/g,'/'));return Uint8Array.from(b,c=>c.charCodeAt(0))};
+async function pushState(){PUSH.ok='serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window&&location.protocol==='https:';PUSH.perm=PUSH.ok?Notification.permission:'na';PUSH.on=false;
+ if(PUSH.ok){try{const reg=await navigator.serviceWorker.getRegistration();const sub=reg&&await reg.pushManager.getSubscription();PUSH.on=!!sub&&PUSH.perm==='granted'}catch(e){}}render()}
+async function enablePush(btn){if(btn)btn.setAttribute('aria-busy','true');
+ try{const perm=await Notification.requestPermission();PUSH.perm=perm;if(perm!=='granted'){toast('ההתראות לא אושרו. אפשר לאשר אותן בהגדרות הטלפון');render();return}
+  const reg=await navigator.serviceWorker.ready;const {key}=await api('pushkey',{});
+  let sub=await reg.pushManager.getSubscription();if(!sub)sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:b64u(key)});
+  await api('pushsub',{sub:sub.toJSON(),ua:navigator.userAgent.slice(0,120)});PUSH.on=true;toast('ההתראות הופעלו במכשיר הזה')}
+ catch(e){toast(e.msg||'לא הצלחנו להפעיל התראות במכשיר הזה')}finally{if(btn&&btn.isConnected)btn.removeAttribute('aria-busy');render()}}
+function pushCard(){if(!isMgr()||asEmp||!PUSH.ok||PUSH.on||PUSH.perm==='denied')return '';let dis=false;try{dis=localStorage.getItem('sheeta.nopush')==='1'}catch(e){}if(dis)return '';
+ return `<div class="note"><b>רוצה לקבל התראה בטלפון על כל כניסה ויציאה?</b><span class="sp"></span><button class="btn sm y" data-act="pushon">הפעלה</button><button class="btn sm" data-act="nopush">לא עכשיו</button></div>`}
+function vPush(){let st,btns='';
+ if(isIOS&&!standalone())st='באייפון התראות עובדות רק מתוך האפליקציה המותקנת. מוסיפים אותה למסך הבית (שיתוף ואז "הוספה למסך הבית"), פותחים אותה משם, וחוזרים למסך הזה.';
+ else if(!PUSH.ok)st='המכשיר או הדפדפן הזה לא תומכים בהתראות. מפעילים מהפלאפון, מתוך האפליקציה המותקנת.';
+ else if(PUSH.perm==='denied')st='ההתראות חסומות במכשיר הזה. מאשרים אותן בהגדרות הטלפון, בהרשאות של האפליקציה או של הדפדפן, וחוזרים לכאן.';
+ else if(PUSH.on){st='<span class="pill ok">פעילות במכשיר הזה</span> כל כניסה ויציאה של עובד מגיעה אליך כהתראה.';btns='<button class="btn sm" data-act="pushtest">שליחת התראת ניסיון</button><button class="btn sm danger" data-act="pushoff">כיבוי במכשיר הזה</button>'}
+ else{st='כל כניסה ויציאה של עובד תגיע אליך כהתראה בטלפון: השעה, המשמרת, כמה שעות עבד, הטיפים וההערה שכתב.';btns='<button class="btn y" data-act="pushon">הפעלת התראות במכשיר הזה</button>'}
+ return `<div class="card"><h2>התראות למנהל</h2><p>${st}</p>${btns?`<div class="hd" style="margin:0">${btns}</div>`:''}<p class="small mute" style="margin:10px 0 0">אפשר להפעיל בכמה מכשירים. כשאתה מחתים מישהו בעצמך, לא נשלחת התראה.</p></div>`}
 const selfSigned=(sid,id)=>!!(S.shifts[sid]&&S.shifts[sid].self&&S.shifts[sid].self[id]);
 const upcoming=id=>{const now=NOW();return Object.entries(S.shifts).filter(([sid,s])=>s&&s.date&&shRange(s)[1]>now&&roster(sid).includes(id)).sort((a,b)=>shRange(a[1])[0]-shRange(b[1])[0])};
 function buildIdx(){IDX={};for(const[sid,s]of Object.entries(S.shifts)){if(!s||!s.date)continue;(IDX[s.date]=IDX[s.date]||[]).push([sid,s])}for(const k in IDX)IDX[k].sort((a,b)=>String(a[1].start).localeCompare(String(b[1].start)))}
@@ -252,10 +271,10 @@ async function api(path,body){let r;
  if(r.status===401&&TOKEN&&path!=='login'){logout(j.error||'צריך להתחבר מחדש');throw{msg:j.error||'צריך להתחבר מחדש',quiet:true}}
  if(!r.ok)throw{msg:j.error||'משהו השתבש. נסו שוב',status:r.status};return j}
 async function call(path,body,okMsg,btn){if(btn)btn.setAttribute('aria-busy','true');try{const j=await api(path,body||{});if(okMsg)toast(okMsg);load();return j}catch(e){if(!e.quiet)toast(e.msg||'משהו השתבש');return null}finally{if(btn&&btn.isConnected)btn.removeAttribute('aria-busy')}}
-let busy=false,again=false;
+let busy=false,again=false,LASTERR='',retryT=0;
 async function load(){if(!TOKEN)return;if(busy){again=true;return}busy=true;
- try{const j=await api('state?m='+mY+'-'+pad(mM+1));SKEW=j.now?j.now-Date.now():0;S=Object.assign(blank(),j);ME=j.me;loaded=true;stale=false;screen='app'}
- catch(e){if(e.net)stale=true}
+ try{const j=await api('state?m='+mY+'-'+pad(mM+1));SKEW=j.now?j.now-Date.now():0;S=Object.assign(blank(),j);const first=!ME||ME.r!==j.me.r;ME=j.me;loaded=true;stale=false;screen='app';if(first&&ME.r==='mgr')pushState()}
+ catch(e){if(!e.quiet){stale=true;LASTERR=e.net?'אין חיבור לאינטרנט במכשיר הזה':(e.status?'השרת החזיר שגיאה '+e.status+(e.msg?': '+e.msg:''):(e.msg||''));clearTimeout(retryT);retryT=setTimeout(load,15000)}}
  finally{busy=false;render();if(again){again=false;load()}}}
 function logout(msg){setTok(null);S=blank();ME=null;asEmp=null;loaded=false;screen='login';M.length=0;paintM();if(msg)toast(msg);render()}
 
@@ -287,12 +306,12 @@ function draw(){
  const MV={now:vNow,roster:vRoster,team:vTeam,hours:vHours,board:vBoard,setup:vSetup,kiosk:vKioskInfo};
  const EV={me:vMe,month:vMonth,mine:vMine,board:vBoard};
  let v=location.hash.slice(1),h='';
- if(!ME){$('#nav').innerHTML='';app.innerHTML='<div class="wrap"><div class="note">אין חיבור לשרת כרגע.<span class="sp"></span><button class="btn sm" data-act="reload">לנסות שוב</button></div></div>';lastV='';return}
+ if(!ME){$('#nav').innerHTML='';app.innerHTML='<div class="wrap"><div class="card"><h2>לא מצליחים לטעון את הנתונים</h2><p>'+esc(LASTERR||'אין חיבור לשרת כרגע')+'</p><p class="mute">מנסים שוב לבד כל 15 שניות.</p><div class="hd" style="margin:0"><button class="btn y" data-act="reload">לנסות עכשיו</button><button class="btn" data-act="relogin">יציאה וכניסה מחדש</button></div></div></div>';lastV='';return}
  if(kiosk){v='kiosk';$('#nav').innerHTML=''}
  else{const V=mgr?MV:EV;if(!V[v])v=mgr?'now':'me';
   const tabs=mgr?[['now','עכשיו'],['roster','סידור משמרות'],['team','עובדים'],['hours','שעות ושכר'],['board','לוח הודעות'],['setup','הגדרות'],['kiosk','טאבלט']]:[['me','המשמרת שלי'],['month','החודש'],['mine','השעות שלי'],['board','הודעות']];
   $('#nav').innerHTML=tabs.map(([k,l])=>`<a href="#${k}"${k===v?' aria-current="page"':''}>${l}</a>`).join('')}
- if(stale)h+='<div class="note">אין חיבור לשרת כרגע. מה שמוצג עשוי להיות לא מעודכן.<span class="sp"></span><button class="btn sm" data-act="reload">לנסות שוב</button></div>';
+ if(stale)h+='<div class="note">'+esc(LASTERR||'אין חיבור לשרת כרגע')+'. מה שמוצג עשוי להיות לא מעודכן.<span class="sp"></span><button class="btn sm" data-act="reload">לנסות שוב</button></div>';
  if(asEmp&&S.staff[asEmp])h+=`<div class="note">אתה רואה את האפליקציה כמו ש${esc(S.staff[asEmp].name)} רואה אותה, וכל פעולה כאן נרשמת עבורו.<span class="sp"></span><button class="btn sm" data-act="unas">חזרה לניהול</button></div>`;
  if(kiosk)h+=vKiosk();else if(mgr)h+=MV[v]();else if(!myId()||!S.staff[myId()])h+='<div class="card"><h2>החשבון לא נמצא</h2><p>נראה שהמנהל שינה את הפרטים שלך. צאו והיכנסו שוב.</p></div>';else h+=EV[v]();
  const k=v===lastV?snap(app):null;
@@ -336,7 +355,7 @@ function vNow(){
  const feed=[];for(const p of Object.values(S.log))if(p&&p.t)feed.push({at:p.at,w:who(p),t:p.t,k:p.cat||'כללי'});
  for(const[id,e]of staffList(true))for(const p of punches(id))if(p.note&&p.out&&p.out>now-10*864e5)feed.push({at:p.out,w:e.name,t:p.note,k:'סוף משמרת'});
  feed.sort((a,b)=>b.at-a.at);
- return `${installCard()}<div class="hd"><div><h1>מה קורה בפאב עכשיו</h1><div class="mute">${dayLabel(td)}</div></div></div>
+ return `${installCard()}${pushCard()}<div class="hd"><div><h1>מה קורה בפאב עכשיו</h1><div class="mute">${dayLabel(td)}</div></div></div>
  <div class="g2"><div class="tc"><div class="hd" style="margin:0"><h2>במשמרת עכשיו</h2><span class="pill ${ins.length?'ok':''}">${ins.length}</span></div>
   <div class="rack">${rack||'<div class="empty">אף אחד לא במשמרת כרגע</div>'}</div>
   ${outs.length?`<div class="hd" style="margin:0"><select id="qin" aria-label="עובד להחתמה" style="flex:1 1 180px">${outs.map(([id,e])=>`<option value="${esc(id)}">${esc(e.name)}</option>`).join('')}</select><button class="btn g" data-act="qin">החתמת כניסה</button></div>`:''}</div>
@@ -440,7 +459,7 @@ function vHours(){
  <div class="card scroll"><table><thead><tr><th>עובד</th><th class="n">משמרות</th><th class="n">שעות</th><th class="n">100%</th><th class="n">125%</th><th class="n">150%</th><th class="n">בשבת</th><th class="n">תעריף</th><th class="n">שכר</th><th class="n">נסיעות</th><th class="n">סה״כ</th><th class="n">טיפים</th></tr></thead>
  <tbody>${rows.map(([id,e,m])=>`<tr class="click" data-act="emp" data-id="${esc(id)}"><td><span class="nm">${nameDot(id)}</span><div class="small mute">${esc(e.role||'')}</div></td><td class="n">${m.ps.length}</td><td class="n">${H(m.min)}</td><td class="n">${H(m.a)}</td><td class="n">${H(m.b)}</td><td class="n">${H(m.x)}</td><td class="n">${H(m.sb)}</td><td class="n">${m.monthly?'חודשי':m.rate?rateTxt(m.rate):'<span class="pill bad">חסר</span>'}</td><td class="n">${money(m.wage)}</td><td class="n">${money(m.travel)}</td><td class="n"><b>${money(m.total)}</b></td><td class="n">${money(m.tips)}</td></tr>`).join('')||'<tr><td colspan="12" class="mute">אין עובדים</td></tr>'}</tbody>
  <tfoot><tr><td>סה״כ</td><td class="n">${t.n}</td><td class="n">${H(t.min)}</td><td class="n">${H(t.a)}</td><td class="n">${H(t.b)}</td><td class="n">${H(t.x)}</td><td class="n">${H(t.sb)}</td><td></td><td class="n">${money(t.wage)}</td><td class="n">${money(t.travel)}</td><td class="n">${money(t.total)}</td><td class="n">${money(t.tips)}</td></tr></tfoot></table></div>
- <p class="small mute">החישוב: שעות נוספות אחרי ${c.day} שעות ביום, או אחרי ${c.night} שעות במשמרת לילה (לפחות שעתיים בין 22:00 ל־06:00). שעתיים ראשונות ב־125%, ומשם 150%. ${c.sbOn?`בשבת, משישי ${c.sbFrom} עד מוצאי שבת ${c.sbTo}, נוספים 50%.`:''} ${c.brk?`במשמרת מעל 6 שעות מנוכות ${c.brk} דקות הפסקה.`:''} משכורת חודשית מוצגת במלואה. אפשר לשנות הכול בהגדרות. זה חישוב עזר, התלוש עצמו נעשה אצל מנהל החשבונות.</p>`}
+ <p class="small mute">החישוב: שעות נוספות אחרי ${c.day} שעות ביום, או אחרי ${c.night} שעות במשמרת לילה (לפחות שעתיים בין 22:00 ל־06:00). שעתיים ראשונות ב־125%, ומשם 150%. ${c.sbOn?`בשבת, משישי ${c.sbFrom} עד מוצאי שבת ${c.sbTo}, נוספים 50%.`:''} ${c.brk?`במשמרת מעל 6 שעות מנוכות ${c.brk} דקות הפסקה.`:''} <b>השכר מחושב רק לפי השעות בשעון הנוכחות, מרגע הכניסה ועד היציאה בפועל, ולא לפי שעות המשמרת בסידור.</b> משכורת חודשית מוצגת במלואה. אפשר לשנות הכול בהגדרות. זה חישוב עזר, התלוש עצמו נעשה אצל מנהל החשבונות.</p>`}
 function hoursTSV(){const L=[['עובד','תפקיד','משמרות','שעות','100%','125%','150%','שבת','תעריף','שכר','נסיעות','סה"כ','טיפים'].join('\t')];const f=m=>(Math.round(m/6)/10).toFixed(1);
  for(const[id,e]of staffList(true)){const m=month(id,mY,mM);if(e.active===false&&!m.ps.length)continue;L.push([e.name,e.role||'',m.ps.length,f(m.min),f(m.a),f(m.b),f(m.x),f(m.sb),m.monthly?'חודשי':m.rate,Math.round(m.wage),Math.round(m.travel),Math.round(m.total),Math.round(m.tips)].join('\t'))}return L.join('\n')}
 
@@ -464,7 +483,7 @@ function vSetup(){const c=C();
  <div class="f2"><label>עובד יכול לבטל משמרת עד (שעות לפני)<input type="number" name="lockH" min="0" value="${c.lockH}"></label></div>
  <label>תפקידים, אחד בכל שורה<textarea name="roles" rows="8">${esc(c.roles.join('\n'))}</textarea></label>
  <div><button class="btn y">שמירת הגדרות</button></div></form>
- <div class="stack-f"><div class="card sand"><h2>איך העובדים נכנסים</h2><ol style="padding-inline-start:20px;line-height:1.75;margin-bottom:0"><li>בלשונית "עובדים" מוסיפים לכל עובד טלפון וקוד של 4 ספרות.</li><li>אחרי השמירה אפשר לשלוח לו בוואטסאפ את הקישור והקוד.</li><li>העובד פותח את <b class="t">${esc(location.host)}</b> בטלפון, נכנס, ומוסיף למסך הבית.</li><li>מי שבלי טלפון מחתים בטאבלט בפאב, עם אותו קוד.</li></ol></div>
+ <div class="stack-f">${vPush()}<div class="card sand"><h2>איך העובדים נכנסים</h2><ol style="padding-inline-start:20px;line-height:1.75;margin-bottom:0"><li>בלשונית "עובדים" מוסיפים לכל עובד טלפון וקוד של 4 ספרות.</li><li>אחרי השמירה אפשר לשלוח לו בוואטסאפ את הקישור והקוד.</li><li>העובד פותח את <b class="t">${esc(location.host)}</b> בטלפון, נכנס, ומוסיף למסך הבית.</li><li>מי שבלי טלפון מחתים בטאבלט בפאב, עם אותו קוד.</li></ol></div>
  <div class="card"><h2>מי רואה מה</h2><p style="margin-bottom:0">שכר, שעות והערות פרטיות של כל העובדים רואה רק אתה. כל עובד רואה את סידור המשמרות ואת לוח ההודעות, ואת השעות והשכר של עצמו בלבד. הטאבלט רואה רק שמות ומי במשמרת.</p></div>
  <form class="card stack-f" data-form="password"><h2>סיסמת מנהל</h2><label>הסיסמה הנוכחית<input type="password" name="old" id="pw-o" autocomplete="current-password" dir="ltr" required></label><label>סיסמה חדשה, לפחות 6 תווים<input type="password" name="code" id="pw-n" autocomplete="new-password" dir="ltr" required minlength="6"></label><div><button class="btn">החלפת סיסמה</button></div><p class="small mute" style="margin:0">החלפה מנתקת את מסך הניהול בכל שאר המכשירים.</p></form></div></div>`}
 
@@ -501,7 +520,7 @@ function vMine(){const id=myId(),m=month(id,mY,mM);const reqs=Object.entries(S.r
 
 /* ---------- actions ---------- */
 function clockIn(id,btn){const t=NOW();let sid=null;
- for(const[k,s]of Object.entries(S.shifts)){if(!s||!s.date)continue;const[a,b]=shRange(s);if(t>=a-90*6e4&&t<=b&&roster(k).includes(id)){sid=k;break}}
+ for(const[k,s]of Object.entries(S.shifts)){if(!s||!s.date)continue;const[a,b]=shRange(s);if(t>=a-3*36e5&&t<=b&&roster(k).includes(id)){sid=k;break}}
  return call('clock',{action:'in',eid:isMgr()?id:undefined,sid},(S.staff[id]?S.staff[id].name+' · ':'')+'כניסה ב־'+hm(new Date(t)),btn)}
 function outModal(id,kioskPin){const op=kioskPin===undefined?openPunch(id):{in:S.open[id]};if(!op||!op.in)return;const e=S.staff[id]||{},n=new Date(NOW()),lv=ymd(n)+'T'+hm(n),k=kioskPin!==undefined;
  openM(()=>`<h2>יציאה מהמשמרת</h2><p>${esc(e.name)} · נכנס/ה ${esc(dayShort(ymd(new Date(op.in))))} ב־${T(hm(new Date(op.in)))}</p><form data-form="out" data-id="${esc(id)}" data-lv="${lv}" data-k="${k?esc(kioskPin):''}" data-kiosk="${k?1:0}" class="stack-f">
@@ -511,7 +530,7 @@ function outModal(id,kioskPin){const op=kioskPin===undefined?openPunch(id):{in:S
  <button class="btn y big">החתמת יציאה</button></form>`)}
 function pinpad(title,ok){PIN={b:'',ok};openM(()=>`<h2 style="text-align:center">${esc(title)}</h2><div class="pins">${[0,1,2,3].map(i=>`<i class="${i<PIN.b.length?'on':''}"></i>`).join('')}</div><div class="pinpad">${['1','2','3','4','5','6','7','8','9','','0','⌫'].map(k=>k?`<button type="button" data-act="pk" data-k="${k}" aria-label="${k==='⌫'?'מחיקה':k}">${k}</button>`:'<span></span>').join('')}</div>`)}
 const A={
- close:()=>closeM(),back:()=>closeM(),reload:()=>load(),
+ close:()=>closeM(),back:()=>closeM(),reload:()=>load(),relogin:()=>logout(),
  logout:(d,b)=>{if(armed(b))logout()},
  mgrlogin:()=>{mgrLogin=!mgrLogin;render()},
  install:async()=>{if(!installEv)return;installEv.prompt();try{await installEv.userChoice}catch(e){}installEv=null;render()},
@@ -540,6 +559,10 @@ const A={
  kexit:(d,b)=>{if(armed(b))logout()},
  ktap:d=>{const id=d.id,go=pin=>{closeAll();if(S.open[id])outModal(id,pin||'');else call('kiosk',{eid:id,pin,action:'in'},(S.staff[id]?S.staff[id].name:'')+' · כניסה ב־'+hm(new Date(NOW())))};
   if(S.pin[id])pinpad('הקוד של '+(S.staff[id]?S.staff[id].name:''),b=>{go(b);return true});else go('')},
+ pushon:(d,b)=>enablePush(b),
+ pushoff:async(d,b)=>{try{const reg=await navigator.serviceWorker.getRegistration();const sub=reg&&await reg.pushManager.getSubscription();if(sub){await api('pushunsub',{endpoint:sub.endpoint}).catch(()=>{});await sub.unsubscribe()}PUSH.on=false;toast('ההתראות כובו במכשיר הזה')}catch(e){toast('לא הצלחנו לכבות')}render()},
+ pushtest:async(d,b)=>{const j=await call('pushtest',{},'',b);if(j)toast(j.sent?'נשלחה התראת ניסיון':'לא נמצא מכשיר שרשום להתראות')},
+ nopush:()=>{try{localStorage.setItem('sheeta.nopush','1')}catch(e){}render()},
  tpladd:()=>{const f=$('form[data-form=tpl]');if(!f)return;TPL=readTpl(f);const l=TPL[TPL.length-1]||{dow:4,start:'19:00',end:'01:00'};TPL.push({id:'',dow:l.dow,start:l.start,end:l.end,role:C().roles[0],need:1});lastV='';render()},
  tpldel:d=>{const f=$('form[data-form=tpl]');if(!f)return;TPL=readTpl(f);TPL.splice(+d.i,1);lastV='';render()},
  pk:d=>{if(d.k==='⌫')PIN.b=PIN.b.slice(0,-1);else if(PIN.b.length<4)PIN.b+=d.k;if(PIN.b.length===4){const b=PIN.b;PIN.b='';PIN.ok(b);return}paintM()}
@@ -584,7 +607,7 @@ setInterval(()=>{document.querySelectorAll('[data-since]').forEach(el=>{el.textC
 setInterval(()=>{if(document.visibilityState==='visible'&&TOKEN&&!M.length)load()},60000);
 
 async function init(){
- if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('/sw.js').catch(()=>{});
+ if('serviceWorker' in navigator&&location.protocol==='https:'){navigator.serviceWorker.register('/sw.js').catch(()=>{});navigator.serviceWorker.addEventListener('message',e=>{if(e.data&&e.data.t==='refresh')load()})}
  if(TOKEN){screen='boot';render();await load();if(!loaded&&TOKEN){screen='app';stale=true;render()}return}
  try{const j=await api('status');screen=j.setup?'login':'setup'}catch(e){screen='login';toast(e.msg)}
  render()}
