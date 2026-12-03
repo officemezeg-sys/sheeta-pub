@@ -413,7 +413,10 @@ async function saveStaff(sess, b) {
   await mutate('staff', d => {
     if (phone) for (const [id, e] of Object.entries(d)) if (id !== eid && e.phone === phone) bad('מספר הטלפון הזה כבר שייך ל' + e.name, 409)
     const roles = [...new Set((Array.isArray(b.roles) ? b.roles : []).map(r => clean(r, 40)).filter(Boolean))].slice(0, 12)
-    d[eid] = { name, role: clean(b.role, 40), roles, phone, active: b.active !== false && b.active !== '0' }
+    const old = d[eid] || {}
+    const active = b.active === undefined ? old.active !== false : (b.active !== false && b.active !== '0')
+    d[eid] = { name, role: clean(b.role, 40), roles, phone, active }
+    if (!active && old.ended) d[eid].ended = old.ended
     return d
   })
   await mutate('pay', d => {
@@ -426,6 +429,52 @@ async function saveStaff(sess, b) {
   }
   return { eid, mgrPhone: mgr && mgr.phone === phone }
 }
+/* ---------- end of employment ---------- */
+async function dropFromFuture(eid) {
+  const now = Date.now(), cur = monthOf(now); let n = 0
+  for (const ym of [cur, ymAdd(cur, 1), ymAdd(cur, 2), ymAdd(cur, 3)]) {
+    let k = 0
+    await mutate('shifts/' + ym, d => {
+      k = 0
+      for (const sh of Object.values(d)) {
+        if (!sh || shiftRange(sh)[0] <= now) continue
+        if ((sh.staff || []).includes(eid) || (sh.self && sh.self[eid])) { sh.staff = (sh.staff || []).filter(x => x !== eid); if (sh.self) delete sh.self[eid]; k++ }
+      }
+      return k ? d : undefined
+    })
+    n += k
+  }
+  return n
+}
+async function isClockedIn(eid) {
+  const cur = monthOf(Date.now()), docs = await Promise.all([read('time/' + cur), read('time/' + ymAdd(cur, -1))])
+  return docs.some(d => Object.values((d && d[eid]) || {}).some(p => p && !p.out))
+}
+// Ends employment: no more sign-in, out of every future shift; hours and pay stay for payroll.
+async function endJob(sess, b) {
+  const eid = clean(b.eid, 40), staff = (await read('staff')) || {}
+  if (!staff[eid]) bad('העובד לא נמצא', 404)
+  if (await isClockedIn(eid)) bad(staff[eid].name + ' במשמרת עכשיו. קודם מחתימים יציאה', 409)
+  const ended = todayIL()
+  await mutate('staff', d => { if (!d[eid]) return undefined; d[eid] = { ...d[eid], active: false, ended }; return d })
+  await mutate('auth', d => { if (!d[eid]) return undefined; delete d[eid]; return d })
+  return { removed: await dropFromFuture(eid), ended }
+}
+async function rehire(sess, b) {
+  const eid = clean(b.eid, 40)
+  await mutate('staff', d => { if (!d[eid]) bad('העובד לא נמצא', 404); const e = { ...d[eid], active: true }; delete e.ended; d[eid] = e; return d })
+}
+// Full delete, only for someone with no hours on record (an employee added by mistake).
+async function delStaff(sess, b) {
+  const eid = clean(b.eid, 40), staff = (await read('staff')) || {}
+  if (!staff[eid]) bad('העובד לא נמצא', 404)
+  const cur = monthOf(Date.now()), months = Array.from({ length: 25 }, (_, i) => ymAdd(cur, 1 - i))
+  const docs = await Promise.all(months.map(m => read('time/' + m)))
+  if (docs.some(d => d && d[eid] && Object.values(d[eid]).some(Boolean))) bad('יש שעות רשומות על ' + staff[eid].name + ', ולכן אפשר רק לסיים העסקה. ככה השעות והשכר נשמרים', 409)
+  await dropFromFuture(eid)
+  for (const key of ['staff', 'pay', 'auth', 'reqs']) await mutate(key, d => { if (!d[eid]) return undefined; delete d[eid]; return d })
+}
+
 async function myPin(sess, b) {
   const old = String(b.old || ''), nw = String(b.code || '')
   if (!/^\d{4}$/.test(nw)) bad('הקוד החדש צריך להיות 4 ספרות')
@@ -548,6 +597,9 @@ const ROUTES = {
   kioskrevoke: { roles: ['mgr'], fn: kioskRevoke },
   password: { roles: ['mgr'], fn: password },
   tpl: { roles: ['mgr'], fn: saveTpl },
+  endjob: { roles: ['mgr'], fn: endJob },
+  rehire: { roles: ['mgr'], fn: rehire },
+  delstaff: { roles: ['mgr'], fn: delStaff },
   pushkey: { roles: ['mgr'], fn: async () => ({ key: (await vapid()).pub }) },
   pushsub: { roles: ['mgr'], fn: pushSub },
   pushunsub: { roles: ['mgr'], fn: pushUnsub },

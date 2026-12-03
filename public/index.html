@@ -415,10 +415,10 @@ function vTeam(){
  let h=`<div class="hd"><h1>עובדים</h1><span class="sp"></span><button class="btn y" data-act="emp">+ עובד חדש</button></div>`;
  const act=staffList(),ina=staffList(true).filter(([,e])=>e.active===false);
  h+=act.length?`<div class="grid">${act.map(([id,e])=>ecard(id,e)).join('')}</div>`:'<div class="empty">עוד אין עובדים. לחצו "+ עובד חדש".</div>';
- if(ina.length)h+=`<details style="margin-top:20px"><summary>לא פעילים (${ina.length})</summary><div class="grid" style="margin-top:12px">${ina.map(([id,e])=>ecard(id,e)).join('')}</div></details>`;
+ if(ina.length)h+=`<details style="margin-top:20px"><summary>עובדים לשעבר (${ina.length})</summary><div class="grid" style="margin-top:12px">${ina.map(([id,e])=>ecard(id,e)).join('')}</div></details>`;
  return h}
 function ecard(id,e){const op=openPunch(id),n=new Date(NOW()),m=month(id,n.getFullYear(),n.getMonth()),nx=upcoming(id)[0],p=S.pay[id]||{};
- const st=op?`<span class="pill ok">במשמרת מ־${T(hm(new Date(op.in)))}</span>`:nx&&nx[1].date===ymd(n)?`<span class="pill warn">היום ב־${T(nx[1].start)}</span>`:'<span class="pill">לא במשמרת</span>';
+ const st=e.active===false?`<span class="pill">סיים/ה לעבוד${e.ended?' '+esc(dayShort(e.ended)):''}</span>`:op?`<span class="pill ok">במשמרת מ־${T(hm(new Date(op.in)))}</span>`:nx&&nx[1].date===ymd(n)?`<span class="pill warn">היום ב־${T(nx[1].start)}</span>`:'<span class="pill">לא במשמרת</span>';
  return `<div class="card click" data-act="emp" data-id="${esc(id)}" role="button" tabindex="0"><div class="hd" style="margin:0"><i class="dot" style="background:${colorOf(id)}"></i><b style="font-size:18px">${esc(e.name)}</b><span class="pill">${esc(e.role||'')}</span><span class="sp"></span>${st}</div>
  <div class="trio"><div><span>שעות החודש</span><b>${H(m.min)}</b></div><div><span>שכר החודש</span><b>${money(m.total)}</b></div><div><span>${p.type==='monthly'?'משכורת':'לשעה'}</span><b>${p.type==='monthly'?money(p.salary):p.rate?rateTxt(p.rate):'—'}</b></div></div>
  <div class="small mute">${nx?'משמרת הבאה: '+esc(dayShort(nx[1].date))+' '+T(nx[1].start)+' · '+esc(nx[1].role):'אין משמרות קרובות'} · ${e.phone&&S.hasPin[id]?'יכול/ה להיכנס לאפליקציה':'<span style="color:var(--red)">עוד אין פרטי כניסה</span>'}</div></div>`}
@@ -426,11 +426,12 @@ function empModal(id){openM(()=>{const c=C(),e=id?S.staff[id]:null;if(id&&!e)ret
  const E=e||{name:'',role:c.roles[0],active:true,phone:''},P=(id&&S.pay[id])||{type:'hourly'},roles=[...new Set([...c.roles,E.role].filter(Boolean))],hp=id&&S.hasPin[id];
  let h=`<h2>${id?esc(E.name):'עובד חדש'}</h2><form data-form="emp" data-id="${esc(id||'')}" data-type="${P.type==='monthly'?'monthly':'hourly'}" class="stack-f" style="margin-top:14px">
  <div class="f2"><label>שם<input name="name" value="${esc(E.name)}" required maxlength="60"></label><label>תפקיד עיקרי<select name="role">${roles.map(x=>`<option${x===E.role?' selected':''}>${esc(x)}</option>`).join('')}</select></label><label>טלפון, לכניסה לאפליקציה<input name="phone" type="tel" inputmode="tel" dir="ltr" value="${esc(E.phone||'')}"></label></div>
- <div class="f2"><label>קוד כניסה, 4 ספרות<input name="pin" inputmode="numeric" maxlength="4" autocomplete="off" dir="ltr" placeholder="${hp?'מוגדר. כותבים קוד חדש כדי להחליף':'למשל 4821'}"></label><label>מצב<select name="active"><option value="1"${E.active!==false?' selected':''}>פעיל</option><option value="0"${E.active===false?' selected':''}>לא פעיל, לא יכול להיכנס</option></select></label></div>
+ <div class="f2"><label>קוד כניסה, 4 ספרות<input name="pin" inputmode="numeric" maxlength="4" autocomplete="off" dir="ltr" placeholder="${hp?'מוגדר. כותבים קוד חדש כדי להחליף':'למשל 4821'}"></label></div>
  <div class="f2"><label>סוג שכר<select name="type"><option value="hourly"${P.type!=='monthly'?' selected':''}>לפי שעה</option><option value="monthly"${P.type==='monthly'?' selected':''}>משכורת חודשית</option></select></label><label class="hourly">תעריף לשעה (₪)<input name="rate" type="number" step="0.01" min="0" inputmode="decimal" value="${P.rate||''}"></label><label class="monthly">משכורת חודשית (₪)<input name="salary" type="number" step="1" min="0" value="${P.salary||''}"></label><label>נסיעות ליום עבודה (₪)<input name="travel" type="number" step="0.1" min="0" value="${P.travel||''}"></label></div>
  <fieldset><legend>יכול/ה להירשם למשמרות של</legend><div class="chips">${roles.map(r=>`<label class="chk"><input type="checkbox" name="roles" value="${esc(r)}"${((E.roles&&E.roles.length)?E.roles:[E.role]).includes(r)?' checked':''}>${esc(r)}</label>`).join('')}</div></fieldset>
  <label>הערות פרטיות, רק אתה רואה<textarea name="notes" maxlength="2000">${esc(P.notes||'')}</textarea></label>
- <div class="hd"><button class="btn y">שמירה</button>${id?`<button type="button" class="btn" data-act="asemp" data-id="${esc(id)}">לראות את האפליקציה כמו העובד</button>`:''}</div></form>`;
+ <div class="hd"><button class="btn y">שמירה</button>${id&&E.active!==false?`<button type="button" class="btn" data-act="asemp" data-id="${esc(id)}">לראות את האפליקציה כמו העובד</button><span class="sp"></span><button type="button" class="btn danger" data-act="endjob" data-id="${esc(id)}">סיום העסקה</button>`:''}</div></form>
+ ${id&&E.active===false?`<div class="note" style="margin-top:14px"><span><b>סיים/ה לעבוד${E.ended?' ב־'+esc(dayShort(E.ended)):''}.</b> לא יכול/ה להיכנס לאפליקציה. השעות והשכר נשמרים.</span><span class="sp"></span><button class="btn sm" data-act="rehire" data-id="${esc(id)}">החזרה לעבודה</button><button class="btn sm danger" data-act="delstaff" data-id="${esc(id)}">מחיקה לגמרי</button></div>`:''}`;
  if(id){const m=month(id,mY,mM);
   h+=`<div class="hd" style="margin-top:26px"><h2>דיווחי שעות</h2><span class="sp"></span>${mnav()}</div>
   <div class="trio"><div><span>שעות</span><b>${H(m.min)}</b></div><div><span>שכר ונסיעות</span><b>${money(m.total)}</b></div><div><span>טיפים</span><b>${money(m.tips)}</b></div></div>
@@ -563,6 +564,12 @@ const A={
  pushoff:async(d,b)=>{try{const reg=await navigator.serviceWorker.getRegistration();const sub=reg&&await reg.pushManager.getSubscription();if(sub){await api('pushunsub',{endpoint:sub.endpoint}).catch(()=>{});await sub.unsubscribe()}PUSH.on=false;toast('ההתראות כובו במכשיר הזה')}catch(e){toast('לא הצלחנו לכבות')}render()},
  pushtest:async(d,b)=>{const j=await call('pushtest',{},'',b);if(j)toast(j.sent?'נשלחה התראת ניסיון':'לא נמצא מכשיר שרשום להתראות')},
  nopush:()=>{try{localStorage.setItem('sheeta.nopush','1')}catch(e){}render()},
+ endjob:d=>{const id=d.id,e=S.staff[id];if(!e)return;const n=upcoming(id).length,op=openPunch(id);
+  openM(()=>op?`<h2>${esc(e.name)} במשמרת עכשיו</h2><p>קודם מחתימים יציאה, ואז אפשר לסיים העסקה.</p><div class="hd"><button class="btn y" data-act="out" data-id="${esc(id)}">החתמת יציאה</button><button class="btn" data-act="back">חזרה</button></div>`
+  :`<h2>סיום העסקה של ${esc(e.name)}</h2><ul style="padding-inline-start:20px;line-height:1.8"><li>לא יוכל/תוכל להיכנס יותר לאפליקציה, והקוד נמחק.</li><li>${n?`יוסר/תוסר מ־${n} משמרות עתידיות, והן ייפתחו לאחרים להרשמה.`:'אין לו/לה משמרות עתידיות.'}</li><li>השעות, השכר והדיווחים נשמרים, ומופיעים ב"שעות ושכר" בחודשים שעבד/ה.</li><li>אפשר להחזיר לעבודה בכל רגע מלשונית "עובדים", תחת "עובדים לשעבר".</li></ul><div class="hd"><button class="btn danger" data-act="endjob2" data-id="${esc(id)}">כן, לסיים העסקה</button><button class="btn" data-act="back">ביטול</button></div>`)},
+ endjob2:async(d,b)=>{const nm=(S.staff[d.id]||{}).name||'';const j=await call('endjob',{eid:d.id},'',b);if(j){closeAll();toast(`ההעסקה של ${nm} הסתיימה`+(j.removed?` · הוסר/ה מ־${j.removed} משמרות`:''))}},
+ rehire:(d,b)=>call('rehire',{eid:d.id},'חזר/ה לעבודה. צריך לקבוע קוד כניסה חדש ולשמור',b),
+ delstaff:async(d,b)=>{if(!armed(b))return;const j=await call('delstaff',{eid:d.id},'העובד נמחק',b);if(j)closeAll()},
  tpladd:()=>{const f=$('form[data-form=tpl]');if(!f)return;TPL=readTpl(f);const l=TPL[TPL.length-1]||{dow:4,start:'19:00',end:'01:00'};TPL.push({id:'',dow:l.dow,start:l.start,end:l.end,role:C().roles[0],need:1});lastV='';render()},
  tpldel:d=>{const f=$('form[data-form=tpl]');if(!f)return;TPL=readTpl(f);TPL.splice(+d.i,1);lastV='';render()},
  pk:d=>{if(d.k==='⌫')PIN.b=PIN.b.slice(0,-1);else if(PIN.b.length<4)PIN.b+=d.k;if(PIN.b.length===4){const b=PIN.b;PIN.b='';PIN.ok(b);return}paintM()}
@@ -574,7 +581,7 @@ const F={
   const body={sid:sid||undefined,date:fd.get('date'),start:fd.get('start'),end:fd.get('end'),role:fd.get('role'),need:fd.get('need'),note:fd.get('note'),staff:checked.filter(id=>!self.includes(id)),keepSelf:self.filter(id=>checked.includes(id)),rep:fd.get('rep')};
   const j=await call('shift',body,sid?'המשמרת נשמרה':(+body.rep?`נוספו ${+body.rep+1} משמרות`:'המשמרת נוספה'),f.querySelector('button'));if(j)closeAll()},
  emp:async(fd,f)=>{const pin=(fd.get('pin')||'').trim();if(pin&&!/^\d{4}$/.test(pin))return toast('הקוד צריך להיות 4 ספרות');
-  const body={eid:f.dataset.id||undefined,name:fd.get('name'),role:fd.get('role'),roles:fd.getAll('roles'),phone:fd.get('phone'),active:fd.get('active')!=='0',type:fd.get('type'),rate:fd.get('rate'),salary:fd.get('salary'),travel:fd.get('travel'),notes:fd.get('notes'),pin};
+  const body={eid:f.dataset.id||undefined,name:fd.get('name'),role:fd.get('role'),roles:fd.getAll('roles'),phone:fd.get('phone'),type:fd.get('type'),rate:fd.get('rate'),salary:fd.get('salary'),travel:fd.get('travel'),notes:fd.get('notes'),pin};
   const low=body.type!=='monthly'&&+body.rate&&+body.rate<MINW;
   const j=await call('staff',body,low?'נשמר. שימו לב: התעריף נמוך משכר המינימום, ₪35.40 לשעה':'נשמר',f.querySelector('button'));if(!j)return;
   if(pin&&body.phone){S.staff[j.eid]=Object.assign({},S.staff[j.eid],{name:body.name,phone:body.phone});sendInfo(j.eid,pin)}else if(!f.dataset.id)closeAll()},
