@@ -1,0 +1,448 @@
+// Sheeta pub: staff, shifts and time clock API.
+// One Netlify function serves every /api/* route. Data lives in Netlify Blobs.
+// Roles: mgr (the owner, phone + password), emp (an employee, phone + 4-digit code),
+// kiosk (the pub tablet: clock in/out with each employee's code, nothing else).
+import { getStore } from '@netlify/blobs'
+import crypto from 'node:crypto'
+
+const TZ = 'Asia/Jerusalem'
+let _store = null
+export function useStore(s) { _store = s } // for local tests
+const store = () => _store || (_store = getStore({ name: 'sheeta-pub', consistency: 'strong' }))
+
+class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status } }
+const bad = (msg, status = 400) => { throw new HttpError(status, msg) }
+const json = (data, status = 200) => new Response(JSON.stringify(data), {
+  status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+})
+
+/* ---------- storage ---------- */
+async function read(key) { const r = await store().getWithMetadata(key, { type: 'json' }); return r ? r.data : null }
+// Read-modify-write with an etag check, so two phones writing at once never overwrite each other.
+// fn returns the new document, or undefined to leave it unchanged. Throwing inside fn aborts.
+async function mutate(key, fn) {
+  for (let i = 0; i < 8; i++) {
+    const cur = await store().getWithMetadata(key, { type: 'json' })
+    const base = cur && cur.data ? cur.data : {}
+    const next = await fn(structuredClone(base))
+    if (next === undefined) return base
+    const res = await store().setJSON(key, next, cur ? { onlyIfMatch: cur.etag } : { onlyIfNew: true })
+    if (res.modified) return next
+    await new Promise(r => setTimeout(r, 40 + Math.random() * 160))
+  }
+  bad('המערכת עמוסה כרגע, נסו שוב', 503)
+}
+
+/* ---------- time (Israel) ---------- */
+const fmt = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })
+function parts(ms) { const o = {}; for (const p of fmt.formatToParts(new Date(ms))) o[p.type] = p.value; return o }
+const monthOf = ms => { const p = parts(ms); return p.year + '-' + p.month }
+const ymOK = s => /^\d{4}-\d{2}$/.test(String(s || ''))
+const dOK = s => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ''))
+const tOK = s => /^\d{2}:\d{2}$/.test(String(s || ''))
+const ymAdd = (ym, n) => { let [y, m] = ym.split('-').map(Number); m += n; while (m > 12) { m -= 12; y++ } while (m < 1) { m += 12; y-- } return y + '-' + String(m).padStart(2, '0') }
+function offsetMin(ms) { const s = Math.floor(ms / 1000) * 1000, p = parts(s); return (Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - s) / 6e4 }
+function localToMs(ds, t) {
+  const [y, mo, d] = ds.split('-').map(Number), [h, mi] = String(t).split(':').map(Number)
+  const g = Date.UTC(y, mo - 1, d, h, mi); let ms = g - offsetMin(g) * 6e4
+  const o2 = offsetMin(ms); if (o2 !== offsetMin(g)) ms = g - o2 * 6e4
+  return ms
+}
+const shiftRange = s => { const a = localToMs(s.date, s.start); let b = localToMs(s.date, s.end); if (b <= a) b += 864e5; return [a, b] }
+const addDays = (ds, n) => { const [y, m, d] = ds.split('-').map(Number), t = new Date(Date.UTC(y, m - 1, d + n)); return t.toISOString().slice(0, 10) }
+
+/* ---------- auth ---------- */
+const rid = () => crypto.randomBytes(5).toString('hex')
+const clean = (s, n) => String(s ?? '').trim().slice(0, n)
+const hash = (pw, salt, n = 120000) => crypto.pbkdf2Sync(String(pw), salt, n, 32, 'sha256').toString('hex')
+const eqHex = (a, b) => !!a && !!b && a.length === b.length && crypto.timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'))
+const normPhone = p => { let s = String(p || '').replace(/\D/g, ''); if (s.startsWith('972')) s = '0' + s.slice(3); return s }
+async function secret() {
+  const s = await read('sys/secret'); if (s && s.k) return s.k
+  const k = crypto.randomBytes(32).toString('hex')
+  const res = await store().setJSON('sys/secret', { k }, { onlyIfNew: true })
+  return res.modified ? k : (await read('sys/secret')).k
+}
+async function sign(payload) {
+  const k = await secret(), body = Buffer.from(JSON.stringify(payload)).toString('base64url')
+  return body + '.' + crypto.createHmac('sha256', k).update(body).digest('base64url')
+}
+async function verify(tok) {
+  if (!tok || tok.indexOf('.') < 1) return null
+  const [body, sig] = tok.split('.'), k = await secret()
+  const exp = crypto.createHmac('sha256', k).update(body).digest('base64url')
+  if (!sig || sig.length !== exp.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(exp))) return null
+  let p; try { p = JSON.parse(Buffer.from(body, 'base64url').toString()) } catch { return null }
+  return p && p.x > Date.now() ? p : null
+}
+async function session(req) {
+  const p = await verify((req.headers.get('authorization') || '').replace(/^Bearer\s+/i, ''))
+  if (!p) return null
+  if (p.r === 'mgr' || p.r === 'kiosk') {
+    const m = await read('sys/manager'); if (!m) return null
+    if (p.r === 'mgr' && p.v !== m.v) return null
+    if (p.r === 'kiosk' && p.v !== (m.kv || 1)) return null
+    return { r: p.r, name: m.name }
+  }
+  if (p.r === 'emp') {
+    const [staff, auth] = await Promise.all([read('staff'), read('auth')])
+    const e = staff && staff[p.e], a = auth && auth[p.e]
+    if (!e || e.active === false || !a || a.v !== p.v) return null
+    return { r: 'emp', eid: p.e, name: e.name }
+  }
+  return null
+}
+async function throttle(key, ok) {
+  const k = 'fail/' + key
+  if (ok) { await store().delete(k); return }
+  const f = await read(k), now = Date.now()
+  const n = f && now - (f.t || 0) < 15 * 6e4 ? (f.n || 0) + 1 : 1
+  await store().setJSON(k, { n, t: now, until: n >= 5 ? now + 15 * 6e4 : 0 })
+}
+async function locked(key) { const f = await read('fail/' + key); return !!(f && f.until > Date.now()) }
+
+async function login(b) {
+  const phone = normPhone(b.phone), code = String(b.code || '')
+  if (phone.length < 9 || !code) bad('חסרים מספר טלפון או קוד')
+  if (await locked(phone)) bad('יותר מדי ניסיונות. נסו שוב בעוד רבע שעה', 429)
+  const m = await read('sys/manager')
+  if (m && m.phone === phone && eqHex(hash(code, m.s), m.h)) {
+    await throttle(phone, true)
+    return { token: await sign({ r: 'mgr', v: m.v, x: Date.now() + 30 * 864e5 }), r: 'mgr' }
+  }
+  if (/^\d{4}$/.test(code)) {
+    const [staff, auth] = await Promise.all([read('staff'), read('auth')])
+    for (const [eid, e] of Object.entries(staff || {})) {
+      const a = (auth || {})[eid]
+      if (e && e.phone === phone && e.active !== false && a && eqHex(hash(code, a.s, 60000), a.h)) {
+        await throttle(phone, true)
+        return { token: await sign({ r: 'emp', e: eid, v: a.v, x: Date.now() + 180 * 864e5 }), r: 'emp' }
+      }
+    }
+  }
+  await throttle(phone, false)
+  bad('מספר הטלפון או הקוד לא נכונים', 401)
+}
+async function setup(b) {
+  const name = clean(b.name, 60), phone = normPhone(b.phone), pw = String(b.password || '')
+  if (!name || phone.length < 9) bad('חסרים שם או מספר טלפון')
+  if (pw.length < 6) bad('הסיסמה צריכה להיות לפחות 6 תווים')
+  const s = crypto.randomBytes(16).toString('hex')
+  const res = await store().setJSON('sys/manager', { name, phone, s, h: hash(pw, s), v: 1, kv: 1 }, { onlyIfNew: true })
+  if (!res.modified) bad('המערכת כבר הוגדרה. היכנסו עם הטלפון והסיסמה', 409)
+  return { token: await sign({ r: 'mgr', v: 1, x: Date.now() + 30 * 864e5 }), r: 'mgr' }
+}
+
+/* ---------- read everything a role may see ---------- */
+async function state(sess, url) {
+  const now = Date.now(), cur = monthOf(now), prev = ymAdd(cur, -1)
+  let m = url.searchParams.get('m'); if (!ymOK(m)) m = cur
+  const shM = [...new Set([prev, cur, ymAdd(cur, 1), ymAdd(cur, 2), m])]
+  const tM = [...new Set([prev, cur, m])]
+  const fixed = ['cfg', 'staff', 'auth', 'pay', 'reqs', 'sys/manager', 'log/' + prev, 'log/' + cur]
+  const keys = [...fixed, ...shM.map(k => 'shifts/' + k), ...tM.map(k => 'time/' + k)]
+  const docs = await Promise.all(keys.map(read))
+  const [cfg, staff, auth, pay, reqs, mgr, logP, logC] = docs.slice(0, fixed.length).map(x => x || {})
+  const shifts = {}; docs.slice(fixed.length, fixed.length + shM.length).forEach(d => Object.assign(shifts, d || {}))
+  const time = {}
+  for (const d of docs.slice(fixed.length + shM.length)) for (const [eid, ps] of Object.entries(d || {})) time[eid] = Object.assign(time[eid] || {}, ps)
+  const pub = {}; for (const [id, e] of Object.entries(staff)) pub[id] = { name: e.name, role: e.role, active: e.active !== false }
+  const me = { r: sess.r, eid: sess.eid || null, name: sess.name }
+  if (sess.r === 'kiosk') {
+    const open = {}, pin = {}
+    for (const [eid, ps] of Object.entries(time)) for (const p of Object.values(ps)) if (p && !p.out) open[eid] = p.in
+    for (const id of Object.keys(pub)) pin[id] = !!auth[id]
+    const today = {}; for (const [sid, s] of Object.entries(shifts)) if (s && shiftRange(s)[1] > now - 864e5 && shiftRange(s)[0] < now + 864e5) today[sid] = s
+    return { me, cfg, staff: pub, shifts: today, open, pin, now }
+  }
+  const log = Object.assign({}, logP, logC)
+  if (sess.r === 'mgr') {
+    const hasPin = {}; for (const id of Object.keys(staff)) hasPin[id] = !!auth[id]
+    return { me, cfg, staff, shifts, time, reqs, pay, log, hasPin, mgrName: mgr.name, now }
+  }
+  const myPay = pay[sess.eid] ? { type: pay[sess.eid].type, rate: pay[sess.eid].rate, salary: pay[sess.eid].salary, travel: pay[sess.eid].travel } : null
+  return {
+    me, cfg, staff: pub, shifts, log, mgrName: mgr.name, now,
+    time: { [sess.eid]: time[sess.eid] || {} }, reqs: { [sess.eid]: reqs[sess.eid] || {} }, pay: myPay ? { [sess.eid]: myPay } : {},
+  }
+}
+
+/* ---------- clock in / out ---------- */
+async function doClock(eid, action, o, src) {
+  const staff = (await read('staff')) || {}
+  if (!staff[eid] || staff[eid].active === false) bad('העובד לא נמצא', 404)
+  const now = Date.now(), cur = monthOf(now), prev = ymAdd(cur, -1)
+  const [tc, tp] = await Promise.all([read('time/' + cur), read('time/' + prev)])
+  const openIn = d => { for (const [pid, p] of Object.entries((d && d[eid]) || {})) if (p && !p.out) return pid; return null }
+  const openPid = openIn(tc) || openIn(tp)
+  if (action === 'in') {
+    if (openPid) bad('כבר במשמרת', 409)
+    let sid = clean(o.sid, 40) || null
+    const pid = cur + '.' + rid()
+    await mutate('time/' + cur, d => {
+      d[eid] = d[eid] || {}
+      if (Object.values(d[eid]).some(p => p && !p.out)) bad('כבר במשמרת', 409)
+      d[eid][pid] = { in: now, out: null, sid, src, note: '', tips: 0 }
+      return d
+    })
+    return { pid, in: now }
+  }
+  if (action === 'out') {
+    if (!openPid) bad('אין משמרת פתוחה', 409)
+    let out = now
+    if (o.out != null && o.out !== '') { out = Math.round(+o.out); if (!isFinite(out)) bad('שעת יציאה לא תקינה') }
+    await mutate('time/' + openPid.slice(0, 7), d => {
+      const p = d[eid] && d[eid][openPid]
+      if (!p || p.out) bad('אין משמרת פתוחה', 409)
+      if (out <= p.in) bad('שעת היציאה לפני שעת הכניסה')
+      if (out > now + 5 * 6e4) bad('אי אפשר להחתים יציאה בעתיד')
+      p.out = out; p.note = clean(o.note, 600); p.tips = Math.max(0, Math.round(+o.tips || 0))
+      p.ed = !!p.ed || Math.abs(out - now) > 10 * 6e4
+      return d
+    })
+    return { out }
+  }
+  bad('פעולה לא מוכרת')
+}
+async function kioskPunch(sess, b) {
+  const eid = clean(b.eid, 40), auth = (await read('auth')) || {}, a = auth[eid]
+  if (a) {
+    if (await locked('k-' + eid)) bad('יותר מדי ניסיונות. נסו שוב בעוד רבע שעה', 429)
+    const ok = /^\d{4}$/.test(String(b.pin || '')) && eqHex(hash(String(b.pin), a.s, 60000), a.h)
+    await throttle('k-' + eid, ok)
+    if (!ok) bad('הקוד לא נכון', 422)
+  }
+  return doClock(eid, b.action, b, 'kiosk')
+}
+
+/* ---------- shifts ---------- */
+async function signup(sess, b) {
+  const sid = clean(b.sid, 40), ym = sid.slice(0, 7), on = !!b.on, isMgr = sess.r === 'mgr'
+  if (!ymOK(ym)) bad('המשמרת לא נמצאה', 404)
+  const eid = isMgr ? clean(b.eid, 40) : sess.eid
+  const [staff, cfg] = await Promise.all([read('staff'), read('cfg')])
+  if (!staff || !staff[eid]) bad('העובד לא נמצא', 404)
+  const lockH = cfg && cfg.lockH != null ? +cfg.lockH : 24
+  await mutate('shifts/' + ym, d => {
+    const s = d[sid]; if (!s) bad('המשמרת לא נמצאה', 404)
+    s.staff = s.staff || []; s.self = s.self || {}
+    const [a, e] = shiftRange(s), now = Date.now()
+    if (isMgr) {
+      if (on) { if (!s.staff.includes(eid) && !s.self[eid]) s.staff.push(eid) } else { s.staff = s.staff.filter(x => x !== eid); delete s.self[eid] }
+      return d
+    }
+    if (e < now) bad('המשמרת כבר נגמרה')
+    if (on) {
+      if (s.staff.includes(eid) || s.self[eid]) return undefined
+      const n = new Set([...s.staff, ...Object.keys(s.self)].filter(x => staff[x])).size
+      if (n >= (+s.need || 1)) bad('המשמרת כבר מלאה', 409)
+      s.self[eid] = now; return d
+    }
+    if (s.staff.includes(eid) && !s.self[eid]) bad('המנהל שיבץ אותך למשמרת הזו. כדי לבטל צריך לדבר איתו', 403)
+    if (a - now < lockH * 36e5) bad('כבר מאוחר מדי לבטל. דברו עם המנהל', 403)
+    if (!s.self[eid]) return undefined
+    delete s.self[eid]; return d
+  })
+}
+function shiftData(b, staff) {
+  if (!dOK(b.date) || !tOK(b.start) || !tOK(b.end)) bad('חסרים תאריך או שעות')
+  return {
+    date: b.date, start: b.start, end: b.end, role: clean(b.role, 40) || 'בר',
+    need: Math.max(1, Math.min(30, Math.round(+b.need || 1))), note: clean(b.note, 200),
+    staff: [...new Set((Array.isArray(b.staff) ? b.staff : []).map(x => clean(x, 40)))].filter(x => staff[x]),
+  }
+}
+async function saveShift(sess, b) {
+  const staff = (await read('staff')) || {}, data = shiftData(b, staff)
+  const sid = clean(b.sid, 40)
+  if (sid) {
+    const oldYm = sid.slice(0, 7), newYm = data.date.slice(0, 7)
+    const keep = new Set(Array.isArray(b.keepSelf) ? b.keepSelf : [])
+    let old = null
+    await mutate('shifts/' + oldYm, d => {
+      old = d[sid]; if (!old) bad('המשמרת לא נמצאה', 404)
+      const self = {}; for (const [k, v] of Object.entries(old.self || {})) if (keep.has(k)) self[k] = v
+      if (oldYm === newYm) { d[sid] = { ...data, self }; return d }
+      old = { ...data, self }; delete d[sid]; return d
+    })
+    if (oldYm !== newYm) { const nsid = newYm + '.' + rid(); await mutate('shifts/' + newYm, d => { d[nsid] = old; return d }); return { sid: nsid } }
+    return { sid }
+  }
+  const rep = Math.max(0, Math.min(12, Math.round(+b.rep || 0))), byMonth = {}
+  for (let i = 0; i <= rep; i++) { const ds = addDays(data.date, 7 * i); (byMonth[ds.slice(0, 7)] = byMonth[ds.slice(0, 7)] || []).push(ds) }
+  for (const [ym, dates] of Object.entries(byMonth)) await mutate('shifts/' + ym, d => { for (const ds of dates) d[ym + '.' + rid()] = { ...data, date: ds, self: {} }; return d })
+  return { added: rep + 1 }
+}
+async function delShift(sess, b) {
+  const sid = clean(b.sid, 40); if (!ymOK(sid.slice(0, 7))) bad('המשמרת לא נמצאה', 404)
+  await mutate('shifts/' + sid.slice(0, 7), d => { if (!d[sid]) return undefined; delete d[sid]; return d })
+}
+
+/* ---------- staff and pay ---------- */
+async function saveStaff(sess, b) {
+  const eid = clean(b.eid, 40) || 'e' + rid(), name = clean(b.name, 60), phone = normPhone(b.phone)
+  if (!name) bad('חסר שם')
+  if (phone && (phone.length < 9 || phone.length > 10)) bad('מספר הטלפון לא תקין')
+  const pin = String(b.pin || '').trim()
+  if (pin && !/^\d{4}$/.test(pin)) bad('הקוד צריך להיות 4 ספרות')
+  const mgr = await read('sys/manager')
+  await mutate('staff', d => {
+    if (phone) for (const [id, e] of Object.entries(d)) if (id !== eid && e.phone === phone) bad('מספר הטלפון הזה כבר שייך ל' + e.name, 409)
+    d[eid] = { name, role: clean(b.role, 40), phone, active: b.active !== false && b.active !== '0' }
+    return d
+  })
+  await mutate('pay', d => {
+    d[eid] = { type: b.type === 'monthly' ? 'monthly' : 'hourly', rate: Math.max(0, +b.rate || 0), salary: Math.max(0, +b.salary || 0), travel: Math.max(0, +b.travel || 0), notes: clean(b.notes, 2000) }
+    return d
+  })
+  if (pin) {
+    const s = crypto.randomBytes(12).toString('hex')
+    await mutate('auth', d => { d[eid] = { s, h: hash(pin, s, 60000), v: ((d[eid] && d[eid].v) || 0) + 1 }; return d })
+  }
+  return { eid, mgrPhone: mgr && mgr.phone === phone }
+}
+async function myPin(sess, b) {
+  const old = String(b.old || ''), nw = String(b.code || '')
+  if (!/^\d{4}$/.test(nw)) bad('הקוד החדש צריך להיות 4 ספרות')
+  const s = crypto.randomBytes(12).toString('hex'); let v = 0
+  await mutate('auth', d => {
+    const a = d[sess.eid]; if (!a || !eqHex(hash(old, a.s, 60000), a.h)) bad('הקוד הנוכחי לא נכון', 422)
+    v = (a.v || 0) + 1; d[sess.eid] = { s, h: hash(nw, s, 60000), v }; return d
+  })
+  return { token: await sign({ r: 'emp', e: sess.eid, v, x: Date.now() + 180 * 864e5 }) }
+}
+async function password(sess, b) {
+  const nw = String(b.code || ''); if (nw.length < 6) bad('הסיסמה צריכה להיות לפחות 6 תווים')
+  const s = crypto.randomBytes(16).toString('hex'); let v = 0
+  await mutate('sys/manager', m => {
+    if (!m.h || !eqHex(hash(String(b.old || ''), m.s), m.h)) bad('הסיסמה הנוכחית לא נכונה', 422)
+    v = (m.v || 1) + 1; return { ...m, s, h: hash(nw, s), v }
+  })
+  return { token: await sign({ r: 'mgr', v, x: Date.now() + 30 * 864e5 }) }
+}
+
+/* ---------- punches and correction requests ---------- */
+async function savePunch(sess, b) {
+  const eid = clean(b.eid, 40), staff = (await read('staff')) || {}
+  if (!staff[eid]) bad('העובד לא נמצא', 404)
+  const inT = Math.round(+b.in), outT = b.out == null || b.out === '' ? null : Math.round(+b.out)
+  if (!isFinite(inT) || (outT !== null && (!isFinite(outT) || outT <= inT))) bad('השעות לא תקינות')
+  if (outT !== null && outT - inT > 24 * 36e5) bad('משמרת לא יכולה להיות ארוכה מ־24 שעות')
+  const ym = monthOf(inT); let pid = clean(b.pid, 40), prevData = {}
+  if (pid && pid.slice(0, 7) !== ym) {
+    await mutate('time/' + pid.slice(0, 7), d => { if (!d[eid] || !d[eid][pid]) return undefined; prevData = d[eid][pid]; delete d[eid][pid]; return d })
+    pid = ''
+  }
+  if (!pid) pid = ym + '.' + rid()
+  await mutate('time/' + ym, d => {
+    d[eid] = d[eid] || {}
+    const old = d[eid][pid] || prevData
+    if (outT === null && Object.entries(d[eid]).some(([k, p]) => k !== pid && p && !p.out)) bad('לעובד כבר יש משמרת פתוחה', 409)
+    d[eid][pid] = { in: inT, out: outT, sid: old.sid || null, src: old.src || 'mgr', note: clean(b.note, 600), tips: Math.max(0, Math.round(+b.tips || 0)), ed: true }
+    return d
+  })
+  return { pid }
+}
+async function delPunch(sess, b) {
+  const eid = clean(b.eid, 40), pid = clean(b.pid, 40)
+  await mutate('time/' + pid.slice(0, 7), d => { if (!d[eid] || !d[eid][pid]) return undefined; delete d[eid][pid]; return d })
+}
+async function request(sess, b) {
+  const eid = sess.r === 'mgr' ? clean(b.eid, 40) : sess.eid
+  if (!dOK(b.d) || !tOK(b.a) || !tOK(b.b)) bad('חסרים תאריך או שעות')
+  const old = Date.now() - 60 * 864e5
+  await mutate('reqs', d => {
+    const list = d[eid] = d[eid] || {}
+    for (const [k, r] of Object.entries(list)) if (r && r.st !== 'open' && r.at < old) delete list[k]
+    if (Object.values(list).filter(r => r && r.st === 'open').length >= 10) bad('יש כבר 10 בקשות פתוחות')
+    list[rid()] = { d: b.d, a: b.a, b: b.b, note: clean(b.note, 200), at: Date.now(), st: 'open' }
+    return d
+  })
+}
+async function decide(sess, b) {
+  const eid = clean(b.eid, 40), r = clean(b.rid, 40), ok = !!b.ok
+  let req = null
+  await mutate('reqs', d => { req = d[eid] && d[eid][r]; if (!req || req.st !== 'open') bad('הבקשה כבר טופלה', 409); req.st = ok ? 'ok' : 'no'; return d })
+  if (ok) {
+    const inT = localToMs(req.d, req.a); let outT = localToMs(req.d, req.b); if (outT <= inT) outT += 864e5
+    const ym = monthOf(inT), pid = ym + '.' + rid()
+    await mutate('time/' + ym, d => { d[eid] = d[eid] || {}; d[eid][pid] = { in: inT, out: outT, sid: null, src: 'req', note: req.note || '', tips: 0, ed: true }; return d })
+  }
+}
+
+/* ---------- board ---------- */
+const CATS = ['כללי', 'מלאי', 'תקלה', 'לקוחות', 'משמרת']
+async function post(sess, b) {
+  const t = clean(b.t, 1000); if (!t) bad('ההודעה ריקה')
+  const now = Date.now(), ym = monthOf(now), id = ym + '.' + rid()
+  await mutate('log/' + ym, d => { d[id] = { t, cat: CATS.includes(b.cat) ? b.cat : 'כללי', at: now, eid: sess.r === 'emp' ? sess.eid : null, mgr: sess.r === 'mgr', pin: false }; return d })
+}
+async function postPin(sess, b) {
+  const id = clean(b.id, 40)
+  await mutate('log/' + id.slice(0, 7), d => { if (!d[id]) return undefined; d[id].pin = !d[id].pin; return d })
+}
+async function postDel(sess, b) {
+  const id = clean(b.id, 40)
+  await mutate('log/' + id.slice(0, 7), d => {
+    const p = d[id]; if (!p) return undefined
+    if (sess.r !== 'mgr' && p.eid !== sess.eid) bad('אפשר למחוק רק הודעות שלך', 403)
+    delete d[id]; return d
+  })
+}
+
+/* ---------- settings and tablet ---------- */
+async function saveCfg(sess, b) {
+  const n = (v, d, lo, hi) => { v = parseFloat(v); return isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d }
+  const roles = [...new Set((Array.isArray(b.roles) ? b.roles : []).map(r => clean(r, 40)).filter(Boolean))].slice(0, 30)
+  if (!roles.length) bad('צריך לפחות תפקיד אחד')
+  await store().setJSON('cfg', {
+    roles, day: n(b.day, 8.6, 4, 12), night: n(b.night, 7, 4, 12), brk: n(b.brk, 0, 0, 90), lockH: n(b.lockH, 24, 0, 168),
+    sbOn: !!b.sbOn, sbFrom: tOK(b.sbFrom) ? b.sbFrom : '17:00', sbTo: tOK(b.sbTo) ? b.sbTo : '19:00',
+  })
+}
+async function kioskStart() { const m = await read('sys/manager'); return { token: await sign({ r: 'kiosk', v: m.kv || 1, x: Date.now() + 400 * 864e5 }) } }
+async function kioskRevoke() { await mutate('sys/manager', m => ({ ...m, kv: (m.kv || 1) + 1 })) }
+
+const ROUTES = {
+  clock: { roles: ['mgr', 'emp'], fn: (s, b) => doClock(s.r === 'mgr' ? clean(b.eid, 40) : s.eid, b.action, b, s.r === 'mgr' ? 'mgr' : 'self') },
+  kiosk: { roles: ['kiosk', 'mgr'], fn: kioskPunch },
+  signup: { roles: ['mgr', 'emp'], fn: signup },
+  request: { roles: ['mgr', 'emp'], fn: request },
+  post: { roles: ['mgr', 'emp'], fn: post },
+  postdel: { roles: ['mgr', 'emp'], fn: postDel },
+  mypin: { roles: ['emp'], fn: myPin },
+  postpin: { roles: ['mgr'], fn: postPin },
+  staff: { roles: ['mgr'], fn: saveStaff },
+  shift: { roles: ['mgr'], fn: saveShift },
+  shiftdel: { roles: ['mgr'], fn: delShift },
+  punch: { roles: ['mgr'], fn: savePunch },
+  punchdel: { roles: ['mgr'], fn: delPunch },
+  decide: { roles: ['mgr'], fn: decide },
+  cfg: { roles: ['mgr'], fn: saveCfg },
+  kioskstart: { roles: ['mgr'], fn: kioskStart },
+  kioskrevoke: { roles: ['mgr'], fn: kioskRevoke },
+  password: { roles: ['mgr'], fn: password },
+}
+
+export default async (req) => {
+  try {
+    const url = new URL(req.url), path = url.pathname.replace(/^\/api\/?/, '').replace(/\/$/, '')
+    const body = async () => { try { const t = await req.text(); if (t.length > 20000) bad('הבקשה גדולה מדי', 413); return t ? JSON.parse(t) : {} } catch (e) { if (e instanceof HttpError) throw e; return {} } }
+    if (req.method === 'GET' && path === 'status') return json({ setup: !!(await read('sys/manager')) })
+    if (req.method === 'POST' && path === 'login') return json(await login(await body()))
+    if (req.method === 'POST' && path === 'setup') return json(await setup(await body()))
+    const sess = await session(req)
+    if (!sess) return json({ error: 'צריך להתחבר מחדש' }, 401)
+    if (req.method === 'GET' && path === 'state') return json(await state(sess, url))
+    const r = ROUTES[path]
+    if (req.method !== 'POST' || !r) return json({ error: 'לא נמצא' }, 404)
+    if (!r.roles.includes(sess.r)) return json({ error: 'אין הרשאה לפעולה הזו' }, 403)
+    return json((await r.fn(sess, await body())) || { ok: true })
+  } catch (e) {
+    if (e instanceof HttpError) return json({ error: e.message }, e.status)
+    console.error(e)
+    return json({ error: 'תקלה בשרת. נסו שוב בעוד רגע' }, 500)
+  }
+}
+
+export const config = { path: '/api/*' }

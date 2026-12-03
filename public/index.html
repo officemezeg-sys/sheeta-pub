@@ -1,0 +1,578 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>שיטה · משמרות הפאב</title>
+<meta name="theme-color" content="#20402b">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="שיטה">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icons/favicon-64.png" type="image/png">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;600;700&family=Secular+One&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a working pub's back office: plain Hebrew, exact times and shekels, friendly to the staff
+   IDEA: the punch-clock time card that hangs by the bar, stamped in and stamped out
+   PICTURE: the live time card with its big stamp button (staff) and the "on shift now" rack (manager)
+   COLOUR and TYPE: acacia-green band, paper white, acacia-blossom yellow stamp; Secular One + Rubik
+   LAYOUT: green header band with tabs, then cards; two columns on wide screens, one column under 860px */
+:root{color-scheme:light dark;
+--bg:light-dark(#f6f4ee,#0f1511);--card:light-dark(#fff,#18201a);--sand:light-dark(#efe9db,#222b24);
+--ink:light-dark(#17201a,#e8ece5);--mute:light-dark(#5b675d,#9daa9f);--line:light-dark(#ddd7c9,#2c372e);
+--g:light-dark(#20402b,#142c1d);--g2:light-dark(#2d5a3b,#4f8f63);--y:#f4c430;--yi:#2a2205;
+--red:light-dark(#b42318,#ff8f80);--ok:light-dark(#1f7039,#79d394);--warn:light-dark(#8a5800,#f4c430)}
+*{box-sizing:border-box;min-width:0}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Rubik,"Segoe UI",Arial,sans-serif;overflow-x:clip;-webkit-tap-highlight-color:transparent}
+h1,h2{font-family:"Secular One",Rubik,sans-serif;font-weight:400;line-height:1.1;margin:0;text-wrap:balance}
+h1{font-size:clamp(30px,4vw,42px)}h2{font-size:21px}
+a{color:var(--g2)}
+button,input,select,textarea{font:inherit;color:inherit}
+.top{background:var(--g);color:#f4f1e6;padding:calc(14px + env(safe-area-inset-top)) max(4vw,16px,env(safe-area-inset-right)) 0}
+.brand{display:flex;align-items:center;gap:12px;max-width:1240px;margin:0 auto}
+.brand svg{width:52px;height:36px;flex:none}
+.brand b{font-family:"Secular One",sans-serif;font-size:22px;font-weight:400;display:block;line-height:1.1}
+.brand span{font-size:13px;opacity:.8}
+#who{margin-inline-start:auto;display:flex;align-items:center;gap:10px;font-size:14px}
+#who button{color:#f4f1e6;background:#ffffff1c;border:0;border-radius:9px;padding:0 12px;min-height:38px;cursor:pointer;font-size:14px}
+nav{display:flex;gap:2px;max-width:1240px;margin:12px auto 0;overflow-x:auto;scrollbar-width:none}
+nav:empty{margin:0;height:14px}
+nav a{flex:none;color:#f4f1e6;text-decoration:none;padding:11px 14px;border-radius:10px 10px 0 0;font-weight:500;font-size:15px;opacity:.82}
+nav a:hover{opacity:1;background:#ffffff14}
+nav a[aria-current]{background:var(--bg);color:var(--ink);opacity:1}
+.wrap{max-width:1240px;margin:0 auto;padding:24px max(4vw,16px) calc(72px + env(safe-area-inset-bottom))}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px}
+.sand{background:var(--sand);border-color:transparent}
+.grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr))}
+.g2{display:grid;gap:16px;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);align-items:start;margin-bottom:16px}
+@media(max-width:860px){.g2{grid-template-columns:minmax(0,1fr)}}
+.hd{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.sp{flex:1}
+.mute{color:var(--mute)}.small{font-size:13px}
+.t{direction:ltr;unicode-bidi:isolate;white-space:nowrap;font-variant-numeric:tabular-nums}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:44px;padding:0 16px;border-radius:10px;border:1px solid var(--line);background:var(--card);cursor:pointer;font-weight:500;text-decoration:none;white-space:nowrap;color:var(--ink)}
+.btn:hover{border-color:var(--g2)}
+.btn.y{background:var(--y);color:var(--yi);border-color:var(--y)}
+.btn.g{background:var(--g2);color:#fff;border-color:var(--g2)}
+.btn.sm{min-height:36px;padding:0 12px;font-size:14px}
+.btn.big{min-height:54px;font-size:18px;width:100%}
+.btn.on{background:var(--g2);color:#fff;border-color:var(--g2)}
+.btn.danger{color:var(--red)}
+.btn[aria-busy=true]{opacity:.6;pointer-events:none}
+.linkbtn{background:none;border:0;color:var(--g2);text-decoration:underline;cursor:pointer;min-height:44px;padding:0;font-size:15px}
+:focus-visible{outline:3px solid var(--y);outline-offset:2px}
+input,select,textarea{min-height:44px;width:100%;padding:8px 12px;border:1px solid var(--line);border-radius:10px;background:var(--card);font-size:16px;color:var(--ink)}
+textarea{min-height:84px;resize:vertical}
+input[type=checkbox]{width:20px;min-height:20px;height:20px;accent-color:var(--g2);margin:0}
+label{display:block;font-size:14px;color:var(--mute)}
+label>input,label>select,label>textarea{margin-top:4px}
+.f2{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr))}
+.stack-f{display:grid;gap:14px}
+fieldset{border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin:0}
+legend{font-size:14px;color:var(--mute);padding:0 6px}
+.chk{display:flex;align-items:center;gap:10px;min-height:40px;color:var(--ink);font-size:15px}
+form[data-type=monthly] .hourly,form[data-type=hourly] .monthly{display:none}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:2px 10px;border-radius:99px;background:var(--sand);font-size:13px;white-space:nowrap;color:var(--ink)}
+.pill.ok{background:color-mix(in srgb,var(--ok) 16%,transparent);color:var(--ok)}
+.pill.warn{background:color-mix(in srgb,var(--y) 32%,transparent);color:var(--warn)}
+.pill.bad{background:color-mix(in srgb,var(--red) 14%,transparent);color:var(--red)}
+.dot{width:10px;height:10px;border-radius:50%;display:inline-block;flex:none}
+.kpis{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));margin-bottom:16px}
+.kpis.two{grid-template-columns:repeat(2,minmax(0,1fr))}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px}
+.kpi b{display:block;font-size:clamp(26px,3vw,32px);font-weight:600;line-height:1.15;margin-top:2px}
+.kpi span{font-size:14px;color:var(--mute)}.kpi small{display:block;font-size:13px;color:var(--mute)}
+.list{display:grid}
+.li{display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px;padding:11px 0;border-top:1px solid var(--line)}
+.li:first-child{border-top:0;padding-top:2px}
+.grow{flex:1 1 200px}
+.txt{white-space:pre-wrap;overflow-wrap:anywhere;margin-top:2px}
+.note{background:var(--sand);border-radius:12px;padding:10px 14px;margin-bottom:16px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:15px}
+.empty{border:2px dashed var(--line);border-radius:14px;padding:22px;color:var(--mute);text-align:center}
+.click{cursor:pointer}
+/* time card */
+.tc{position:relative;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px 22px;padding-inline-end:40px;display:grid;gap:16px;align-content:start;box-shadow:0 1px 0 var(--line),0 14px 30px -18px #0005}
+.tc::after{content:"";position:absolute;inset-block:16px;inset-inline-end:14px;width:10px;background:radial-gradient(circle,var(--bg) 3.5px,transparent 4px) 0 0/10px 18px repeat-y}
+.clock{font-size:clamp(48px,8vw,76px);font-weight:600;line-height:1;letter-spacing:-1px}
+.stamp{width:100%;max-width:420px;min-height:110px;border-radius:18px;border:0;cursor:pointer;background:var(--y);color:var(--yi);font-family:"Secular One",sans-serif;font-size:36px;box-shadow:0 6px 0 #b98d0f,0 14px 22px -10px #0006;transition:transform .08s,box-shadow .08s}
+.stamp:active{transform:translateY(4px);box-shadow:0 2px 0 #b98d0f}
+.stamp.out{background:var(--g2);color:#fff;box-shadow:0 6px 0 var(--g),0 14px 22px -10px #0006}
+.rack{display:grid;gap:10px}
+.slip{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;padding:12px 14px;border-radius:12px;background:var(--sand);border-inline-start:6px solid var(--ok)}
+.slip b{font-size:17px}
+.slip .t.big{font-size:22px;font-weight:600}
+/* sign-in */
+.auth{display:grid;place-items:center;padding:28px 0}
+.authcard{width:min(100%,440px)}
+/* roster */
+.mnav{display:inline-flex;align-items:center;gap:8px}
+.mnav b{min-width:116px;text-align:center}
+.cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.cal .dh{background:var(--sand);padding:6px;text-align:center;font-size:13px;font-weight:600}
+.cal .c{background:var(--card);min-height:118px;padding:6px;display:flex;flex-direction:column;gap:4px;cursor:pointer}
+.cal .c.o{background:var(--bg)}.cal .c.o .n{opacity:.45}
+.cal .c.td{box-shadow:inset 0 0 0 2px var(--y)}
+.cal .n{font-size:13px;font-weight:600}
+.chip{display:block;width:100%;text-align:start;border:0;border-radius:6px;padding:4px 6px;font-size:12px;line-height:1.3;cursor:pointer;background:var(--sand);border-inline-start:4px solid var(--mute);color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.full{border-color:var(--ok)!important}.part{border-color:var(--y)!important}.none{border-color:var(--red)!important}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:13px;color:var(--mute);margin-top:10px}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;border-inline-start:4px solid;vertical-align:-1px;margin-inline-end:4px;background:var(--sand)}
+.ag{display:grid;grid-template-columns:64px minmax(0,1fr);gap:12px;padding:12px 0;border-top:1px solid var(--line)}
+.ag:first-child{border-top:0}
+.agd b{display:block;font-size:28px;font-weight:600;line-height:1}
+.agd span{font-size:13px;color:var(--mute)}
+.sh{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;padding:10px 12px;border-radius:12px;background:var(--sand);margin-bottom:8px;border-inline-start:5px solid var(--mute)}
+.names{display:inline-flex;flex-wrap:wrap;gap:4px 10px}
+.nm{display:inline-flex;align-items:center;gap:5px;font-size:14px}
+.trio{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:10px 0}
+.trio span{display:block;font-size:12px;color:var(--mute)}.trio b{font-size:19px;font-weight:600}
+.bar{height:10px;border-radius:5px;background:var(--sand);overflow:hidden;margin-top:4px}.bar i{display:block;height:100%;background:var(--g2);border-radius:5px}
+/* tables */
+table{width:100%;border-collapse:collapse;font-size:15px}
+th,td{padding:9px 8px;border-bottom:1px solid var(--line);text-align:start;vertical-align:middle}
+th{font-size:13px;color:var(--mute);font-weight:500}
+td.n,th.n{text-align:end;font-variant-numeric:tabular-nums;white-space:nowrap}
+tfoot td{font-weight:600;border-bottom:0}
+tr.click:hover td{background:var(--sand)}
+.seg{display:inline-flex;gap:6px;flex-wrap:wrap}
+details summary{cursor:pointer;font-weight:500;min-height:44px;display:flex;align-items:center}
+/* kiosk */
+.kgrid{display:grid;gap:14px;grid-template-columns:repeat(auto-fill,minmax(min(100%,210px),1fr));margin:16px 0 28px}
+.ktile{min-height:140px;border-radius:16px;border:2px solid var(--line);background:var(--card);cursor:pointer;padding:16px;text-align:start;display:flex;flex-direction:column;gap:6px;color:var(--ink)}
+.ktile.in{border-color:var(--ok);background:color-mix(in srgb,var(--ok) 10%,var(--card))}
+.ktile b{font-size:22px;font-weight:600}
+.pins{display:flex;justify-content:center;gap:14px;margin:16px 0}
+.pins i{width:16px;height:16px;border-radius:50%;border:2px solid var(--ink)}.pins i.on{background:var(--ink)}
+.pinpad{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;max-width:290px;margin:0 auto;direction:ltr}
+.pinpad button{min-height:62px;font-size:24px;border-radius:12px;border:1px solid var(--line);background:var(--card);cursor:pointer;color:var(--ink)}
+/* modal, toast */
+.modal{position:fixed;inset:0;background:#0009;display:grid;place-items:center;padding:16px;z-index:50}
+.modal[hidden]{display:none}
+.sheet{background:var(--bg);border-radius:16px;width:min(100%,720px);max-height:calc(100dvh - 32px);overflow:auto;padding:24px;position:relative}
+.x{position:absolute;inset-inline-end:8px;top:8px;width:44px;height:44px;border:0;background:none;font-size:28px;cursor:pointer;color:var(--mute)}
+#toast{position:fixed;bottom:calc(18px + env(safe-area-inset-bottom));inset-inline:0;margin:auto;width:max-content;max-width:90vw;background:var(--ink);color:var(--bg);padding:11px 18px;border-radius:10px;opacity:0;transform:translateY(10px);transition:opacity .2s,transform .2s;pointer-events:none;z-index:60}
+#toast.on{opacity:1;transform:none}
+.scroll{overflow-x:auto}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+@media(max-width:600px){#who .who-n{display:none}.trio b{font-size:16px}.stamp{min-height:96px}.brand span{display:none}
+table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:7em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:6.5em;margin-inline-start:-7em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <svg viewBox="0 0 64 44" aria-hidden="true"><path fill="#f4c430" d="M5 17c3-6 12-8 18-6 5-4 14-5 19-1 6-2 13 0 15 5 2 1 4 3 3 5H4c-1-1-1-2 1-3z"/><path d="M32 20c0 8-1 14-3 22M31 31l-9-9M32 30l9-8" stroke="#f4f1e6" stroke-width="2.6" fill="none" stroke-linecap="round"/></svg>
+    <div><b>שיטה · הפאב</b><span>שעון נוכחות, משמרות ושכר</span></div>
+    <div id="who"></div>
+  </div>
+  <nav id="nav" aria-label="ניווט"></nav>
+</header>
+<main id="app"><div class="wrap"><p class="mute">טוען…</p></div></main>
+<div id="modal" class="modal" hidden><div class="sheet" role="dialog" aria-modal="true"><button class="x" data-act="close" aria-label="סגירה">×</button><div id="mbody"></div></div></div>
+<div id="toast" role="status" aria-live="polite"></div>
+<script>
+{
+const $=s=>document.querySelector(s),app=$('#app');
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pad=n=>String(n).padStart(2,'0');
+const ymd=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
+const hm=d=>pad(d.getHours())+':'+pad(d.getMinutes());
+const pday=s=>{const[a,b,c]=String(s).split('-').map(Number);return new Date(a,b-1,c)};
+const atT=(ds,t)=>{const d=pday(ds),[h,m]=String(t||'00:00').split(':').map(Number);d.setHours(h||0,m||0,0,0);return d.getTime()};
+const DOW=['א׳','ב׳','ג׳','ד׳','ה׳','ו׳','ש׳'],DOWL=['ראשון','שני','שלישי','רביעי','חמישי','שישי','שבת'];
+const MON=['ינואר','פברואר','מרץ','אפריל','מאי','יוני','יולי','אוגוסט','ספטמבר','אוקטובר','נובמבר','דצמבר'];
+const money=n=>'<span class="t">₪'+Math.round(+n||0).toLocaleString('he-IL')+'</span>';
+const rateTxt=n=>'<span class="t">₪'+(+n).toLocaleString('he-IL',{maximumFractionDigits:2})+'</span>';
+const H=m=>(Math.round((m||0)/6)/10).toLocaleString('he-IL');
+const D=m=>{m=Math.max(0,Math.round(m||0));return Math.floor(m/60)+':'+pad(m%60)};
+const T=s=>'<span class="t">'+esc(s)+'</span>';
+const dayLabel=ds=>{const d=pday(ds);return 'יום '+DOWL[d.getDay()]+', '+d.getDate()+' ב'+MON[d.getMonth()]};
+const dayShort=ds=>{const d=pday(ds),t=new Date(),tm=new Date();tm.setDate(t.getDate()+1);if(ds===ymd(t))return 'היום';if(ds===ymd(tm))return 'מחר';return 'יום '+DOW[d.getDay()]+' '+d.getDate()+'.'+(d.getMonth()+1)};
+const ago=ts=>{if(!ts)return '';const d=new Date(ts),n=new Date(NOW()),df=(n-d)/6e4;if(df<1)return 'עכשיו';if(df<60)return 'לפני '+Math.round(df)+' דק׳';const y=new Date(n);y.setDate(n.getDate()-1);if(ymd(d)===ymd(n))return 'היום '+hm(d);if(ymd(d)===ymd(y))return 'אתמול '+hm(d);return d.getDate()+'.'+(d.getMonth()+1)+' '+hm(d)};
+const MINW=35.40;
+const COL=['#2f7a45','#c2410c','#7c3aed','#0e7490','#b45309','#be185d','#4d7c0f','#1d4ed8','#9f1239','#0f766e'];
+const DEF={roles:['בר','מלצרות','מטבח','אחראי משמרת','מבשלה','אריזה','הדרכות וסדנאות','ניקיון'],day:8.6,night:7,brk:0,sbOn:true,sbFrom:'17:00',sbTo:'19:00',lockH:24};
+const CATS=['כללי','מלאי','תקלה','לקוחות','משמרת'];
+const blank=()=>({staff:{},shifts:{},time:{},reqs:{},pay:{},log:{},cfg:{},hasPin:{},open:{},pin:{},mgrName:''});
+let S=blank(),ME=null,screen='boot',asEmp=null,loaded=false,stale=false,raf=0,fil='all',lastV='',IDX={},SKEW=0,mgrLogin=false,PIN={b:'',ok:null},installEv=null;
+let mY=new Date().getFullYear(),mM=new Date().getMonth();
+let TOKEN=null;try{TOKEN=localStorage.getItem('sheeta.t')}catch(e){}
+const setTok=t=>{TOKEN=t||null;try{t?localStorage.setItem('sheeta.t',t):localStorage.removeItem('sheeta.t')}catch(e){}};
+const NOW=()=>Date.now()+SKEW;
+const narrow=matchMedia('(max-width:700px)');
+const isMgr=()=>!!ME&&ME.r==='mgr';
+const C=()=>Object.assign({},DEF,S.cfg||{});
+const staffList=all=>Object.entries(S.staff).filter(([,e])=>e&&(all||e.active!==false)).sort((a,b)=>String(a[1].name).localeCompare(String(b[1].name),'he'));
+const myId=()=>asEmp||(ME&&ME.eid);
+const colorOf=id=>{let h=0;for(const ch of String(id))h=(h*31+ch.charCodeAt(0))>>>0;return COL[h%COL.length]};
+const punches=id=>Object.entries(S.time[id]||{}).filter(([,p])=>p&&p.in).map(([pid,p])=>Object.assign({pid},p)).sort((a,b)=>a.in-b.in);
+const openPunch=id=>{const ps=punches(id);for(let i=ps.length-1;i>=0;i--)if(!ps[i].out)return ps[i];return null};
+const payOf=id=>S.pay[id]||null;
+const shRange=s=>{const a=atT(s.date,s.start);let b=atT(s.date,s.end);if(b<=a)b+=864e5;return[a,b]};
+const fc=(n,need)=>n>=need?'full':n>0?'part':'none';
+function roster(sid){const s=S.shifts[sid];if(!s)return[];const out=[];for(const id of[...(s.staff||[]),...Object.keys(s.self||{})])if(S.staff[id]&&!out.includes(id))out.push(id);return out}
+const selfSigned=(sid,id)=>!!(S.shifts[sid]&&S.shifts[sid].self&&S.shifts[sid].self[id]);
+const upcoming=id=>{const now=NOW();return Object.entries(S.shifts).filter(([sid,s])=>s&&s.date&&shRange(s)[1]>now&&roster(sid).includes(id)).sort((a,b)=>shRange(a[1])[0]-shRange(b[1])[0])};
+function buildIdx(){IDX={};for(const[sid,s]of Object.entries(S.shifts)){if(!s||!s.date)continue;(IDX[s.date]=IDX[s.date]||[]).push([sid,s])}for(const k in IDX)IDX[k].sort((a,b)=>String(a[1].start).localeCompare(String(b[1].start)))}
+const standalone=()=>matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
+const isIOS=/iphone|ipad|ipod/i.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+
+/* pay: overtime after the regular day (night shift: shorter day), 125% for two hours then 150%; +50% inside the Shabbat window */
+const isSb=(d,c)=>{if(!c.sbOn)return false;const w=d.getDay(),t=hm(d);return(w===5&&t>=c.sbFrom)||(w===6&&t<c.sbTo)};
+const CC=new Map();
+function calc(p){const c=C(),end=p.out||NOW();const key=p.out?[p.pid,p.in,p.out,c.day,c.night,c.brk,c.sbOn,c.sbFrom,c.sbTo].join('|'):'';if(key&&CC.has(key))return CC.get(key);
+ const tot=Math.max(0,Math.min(1440,Math.round((end-p.in)/6e4)));let night=0;const sb=new Uint8Array(tot);
+ for(let i=0;i<tot;i++){const d=new Date(p.in+i*6e4),h=d.getHours();if(h>=22||h<6)night++;if(isSb(d,c))sb[i]=1}
+ const work=Math.max(0,tot-(c.brk>0&&tot>360?c.brk:0)),thr=Math.round((night>=120?c.night:c.day)*60);
+ const r={min:work,w:0,a:0,b:0,x:0,sb:0,night:night>=120};
+ for(let i=0;i<work;i++){let m;if(i<thr){m=1;r.a++}else if(i<thr+120){m=1.25;r.b++}else{m=1.5;r.x++}if(sb[i]){m+=.5;r.sb++}r.w+=m}
+ if(key)CC.set(key,r);return r}
+function month(id,y,m){const from=new Date(y,m,1).getTime(),to=new Date(y,m+1,1).getTime(),pay=payOf(id)||{};const ps=punches(id).filter(p=>p.in>=from&&p.in<to);
+ const r={ps,min:0,w:0,a:0,b:0,x:0,sb:0,tips:0,days:new Set(),pay};
+ for(const p of ps){const k=calc(p);r.min+=k.min;r.w+=k.w;r.a+=k.a;r.b+=k.b;r.x+=k.x;r.sb+=k.sb;r.tips+=+p.tips||0;r.days.add(ymd(new Date(p.in)))}
+ r.monthly=pay.type==='monthly';r.rate=+pay.rate||0;r.wage=r.monthly?(+pay.salary||0):r.rate*r.w/60;r.travel=(+pay.travel||0)*r.days.size;r.total=r.wage+r.travel;r.hasPay=r.monthly?!!+pay.salary:!!r.rate;return r}
+
+/* ---------- server ---------- */
+async function api(path,body){let r;
+ try{r=await fetch('/api/'+path,{method:body===undefined?'GET':'POST',headers:Object.assign({'content-type':'application/json'},TOKEN?{authorization:'Bearer '+TOKEN}:{}),body:body===undefined?undefined:JSON.stringify(body),cache:'no-store'})}
+ catch(e){throw{net:true,msg:'אין חיבור לאינטרנט. נסו שוב'}}
+ let j={};try{j=await r.json()}catch(e){}
+ if(r.status===401&&TOKEN&&path!=='login'){logout(j.error||'צריך להתחבר מחדש');throw{msg:j.error||'צריך להתחבר מחדש',quiet:true}}
+ if(!r.ok)throw{msg:j.error||'משהו השתבש. נסו שוב',status:r.status};return j}
+async function call(path,body,okMsg,btn){if(btn)btn.setAttribute('aria-busy','true');try{const j=await api(path,body||{});if(okMsg)toast(okMsg);load();return j}catch(e){if(!e.quiet)toast(e.msg||'משהו השתבש');return null}finally{if(btn&&btn.isConnected)btn.removeAttribute('aria-busy')}}
+let busy=false,again=false;
+async function load(){if(!TOKEN)return;if(busy){again=true;return}busy=true;
+ try{const j=await api('state?m='+mY+'-'+pad(mM+1));SKEW=j.now?j.now-Date.now():0;S=Object.assign(blank(),j);ME=j.me;loaded=true;stale=false;screen='app'}
+ catch(e){if(e.net)stale=true}
+ finally{busy=false;render();if(again){again=false;load()}}}
+function logout(msg){setTok(null);S=blank();ME=null;asEmp=null;loaded=false;screen='login';M.length=0;paintM();if(msg)toast(msg);render()}
+
+let tt=0;function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(tt);tt=setTimeout(()=>t.classList.remove('on'),3400)}
+function armed(b){if(b.dataset.armed)return true;b.dataset.armed='1';const o=b.textContent;b.textContent='בטוח? לחצו שוב';setTimeout(()=>{if(b.isConnected){delete b.dataset.armed;b.textContent=o}},3500);return false}
+
+/* ---------- rendering helpers ---------- */
+function snap(root){const k={};root.querySelectorAll('input,select,textarea').forEach(el=>{const n=el.id||el.name;if(!n)return;if(el.type==='checkbox')k[n+'='+el.value]=el.checked;else k[n]=el.value});const a=document.activeElement;k.__f=a&&root.contains(a)?(a.id||a.name||''):'';return k}
+function rest(root,k){root.querySelectorAll('input,select,textarea').forEach(el=>{const n=el.id||el.name;if(!n)return;if(el.type==='checkbox'){const v=k[n+'='+el.value];if(v!==undefined)el.checked=v}else if(k[n]!==undefined)el.value=k[n]});if(k.__f){const el=root.querySelector('[id="'+k.__f+'"]')||root.querySelector('[name="'+k.__f+'"]');if(el)el.focus({preventScroll:true})}const f=root.querySelector('form[data-type]');if(f){const s=f.querySelector('[name=type]');if(s)f.dataset.type=s.value}}
+const kpi=(l,v,s)=>`<div class="kpi"><span>${l}</span><b>${v}</b>${s?`<small>${s}</small>`:''}</div>`;
+const mnav=()=>`<div class="mnav"><button class="btn sm" data-act="mprev" aria-label="החודש הקודם">→</button><b>${MON[mM]} ${mY}</b><button class="btn sm" data-act="mnext" aria-label="החודש הבא">←</button></div>`;
+const nameDot=id=>`<span class="nm"><i class="dot" style="background:${colorOf(id)}"></i>${esc(S.staff[id]?S.staff[id].name:'')}</span>`;
+const who=p=>p.eid&&S.staff[p.eid]?S.staff[p.eid].name:(p.mgr?(S.mgrName||'מנהל'):'מישהו מהצוות');
+const M=[];let lastFn=null;
+function openM(fn){M.push(fn);paintM()}
+function paintM(){const m=$('#modal'),b=$('#mbody');if(!M.length){m.hidden=true;b.innerHTML='';lastFn=null;return}const fn=M[M.length-1],k=fn===lastFn?snap(b):null;b.innerHTML=fn();if(k)rest(b,k);if(m.hidden){m.hidden=false;const f=b.querySelector('input,select,textarea,button:not(.x)');if(f&&!narrow.matches)f.focus({preventScroll:true})}lastFn=fn}
+const closeM=()=>{M.pop();paintM()},closeAll=()=>{M.length=0;paintM()};
+function render(){if(raf)return;raf=requestAnimationFrame(()=>{raf=0;draw()})}
+function installCard(){if(standalone()||isMgr())return '';let dis=false;try{dis=localStorage.getItem('sheeta.noinstall')==='1'}catch(e){}if(dis)return '';
+ if(installEv)return `<div class="note"><b>אפשר להתקין את האפליקציה בטלפון</b><span class="sp"></span><button class="btn sm y" data-act="install">התקנה</button><button class="btn sm" data-act="noinstall">לא עכשיו</button></div>`;
+ if(isIOS)return `<div class="note"><span><b>להוספה למסך הבית:</b> בספארי לוחצים על כפתור השיתוף (ריבוע עם חץ למעלה), ואז על "הוספה למסך הבית".</span><span class="sp"></span><button class="btn sm" data-act="noinstall">הבנתי</button></div>`;
+ return ''}
+
+function draw(){
+ buildIdx();
+ const kiosk=ME&&ME.r==='kiosk',mgr=isMgr()&&!asEmp;
+ $('#who').innerHTML=screen==='app'&&ME&&!kiosk?`<span class="who-n">${esc(mgr?(ME.name||'מנהל'):(S.staff[myId()]||{}).name||'')}</span><button data-act="logout">יציאה</button>`:'';
+ if(screen!=='app'){$('#nav').innerHTML='';document.body.classList.remove('kiosk');const h=screen==='setup'?vSetupFirst():screen==='login'?vLogin():'<p class="mute">טוען…</p>';const k=lastV===screen?snap(app):null;app.innerHTML='<div class="wrap">'+h+'</div>';if(k)rest(app,k);lastV=screen;return}
+ const MV={now:vNow,roster:vRoster,team:vTeam,hours:vHours,board:vBoard,setup:vSetup,kiosk:vKioskInfo};
+ const EV={me:vMe,month:vMonth,mine:vMine,board:vBoard};
+ let v=location.hash.slice(1),h='';
+ if(!ME){$('#nav').innerHTML='';app.innerHTML='<div class="wrap"><div class="note">אין חיבור לשרת כרגע.<span class="sp"></span><button class="btn sm" data-act="reload">לנסות שוב</button></div></div>';lastV='';return}
+ if(kiosk){v='kiosk';$('#nav').innerHTML=''}
+ else{const V=mgr?MV:EV;if(!V[v])v=mgr?'now':'me';
+  const tabs=mgr?[['now','עכשיו'],['roster','סידור משמרות'],['team','עובדים'],['hours','שעות ושכר'],['board','לוח הודעות'],['setup','הגדרות'],['kiosk','טאבלט']]:[['me','המשמרת שלי'],['month','החודש'],['mine','השעות שלי'],['board','הודעות']];
+  $('#nav').innerHTML=tabs.map(([k,l])=>`<a href="#${k}"${k===v?' aria-current="page"':''}>${l}</a>`).join('')}
+ if(stale)h+='<div class="note">אין חיבור לשרת כרגע. מה שמוצג עשוי להיות לא מעודכן.<span class="sp"></span><button class="btn sm" data-act="reload">לנסות שוב</button></div>';
+ if(asEmp&&S.staff[asEmp])h+=`<div class="note">אתה רואה את האפליקציה כמו ש${esc(S.staff[asEmp].name)} רואה אותה, וכל פעולה כאן נרשמת עבורו.<span class="sp"></span><button class="btn sm" data-act="unas">חזרה לניהול</button></div>`;
+ if(kiosk)h+=vKiosk();else if(mgr)h+=MV[v]();else if(!myId()||!S.staff[myId()])h+='<div class="card"><h2>החשבון לא נמצא</h2><p>נראה שהמנהל שינה את הפרטים שלך. צאו והיכנסו שוב.</p></div>';else h+=EV[v]();
+ const k=v===lastV?snap(app):null;
+ app.innerHTML='<div class="wrap">'+h+'</div>';
+ if(k)rest(app,k);lastV=v;
+ if(M.length)paintM();
+}
+
+/* ---------- sign-in ---------- */
+function vLogin(){return `<div class="auth"><div class="tc authcard"><div><h1>כניסה</h1><p class="mute" style="margin:6px 0 0">${mgrLogin?'מספר הטלפון והסיסמה של המנהל.':'מספר הטלפון שלך והקוד בן 4 הספרות שקיבלת מהמנהל.'}</p></div>
+ <form data-form="login" class="stack-f"><label>מספר טלפון<input name="phone" id="lg-p" type="tel" inputmode="tel" autocomplete="tel" dir="ltr" required placeholder="050-0000000"></label>
+ <label>${mgrLogin?'סיסמה':'קוד'}<input name="code" id="lg-c" type="password" ${mgrLogin?'autocomplete="current-password"':'inputmode="numeric" maxlength="4" autocomplete="one-time-code"'} dir="ltr" required></label>
+ <button class="btn y big">כניסה</button></form>
+ <button class="linkbtn" data-act="mgrlogin">${mgrLogin?'אני עובד/ת, להיכנס עם קוד':'כניסת מנהל'}</button></div></div>`}
+function vSetupFirst(){return `<div class="auth"><div class="tc authcard"><div><h1>הגדרה ראשונה</h1><p class="mute" style="margin:6px 0 0">יוצרים את חשבון המנהל. עם הטלפון והסיסמה האלה תיכנס בכל פעם למסך הניהול.</p></div>
+ <form data-form="setupfirst" class="stack-f"><label>השם שלך<input name="name" id="su-n" required maxlength="60"></label><label>מספר טלפון<input name="phone" id="su-p" type="tel" inputmode="tel" dir="ltr" required></label>
+ <label>סיסמה, לפחות 6 תווים<input name="password" id="su-w" type="password" autocomplete="new-password" dir="ltr" required minlength="6"></label><label>הסיסמה שוב<input name="password2" id="su-w2" type="password" autocomplete="new-password" dir="ltr" required></label>
+ <button class="btn y big">יצירת חשבון מנהל</button></form></div></div>`}
+
+/* ---------- manager views ---------- */
+function vNow(){
+ const now=NOW(),td=ymd(new Date(now)),act=staffList(),cy=new Date().getFullYear(),cm=new Date().getMonth();
+ if(!staffList(true).length)return `<h1 style="margin-bottom:16px">ברוכים הבאים למשמרות של הפאב</h1><div class="g2"><div class="card"><h2>שלושה צעדים להתחלה</h2><ol style="padding-inline-start:20px;line-height:1.9"><li>מוסיפים עובדים: שם, טלפון, תעריף לשעה, וקוד כניסה של 4 ספרות.</li><li>בונים את סידור המשמרות לחודש, וקובעים כמה אנשים צריך בכל משמרת.</li><li>שולחים לכל עובד את הקישור ואת הקוד שלו. הוא נכנס, מתקין בטלפון, מחתים שעון ונרשם למשמרות.</li></ol><div class="hd" style="margin-top:14px"><button class="btn y" data-act="emp">+ עובד ראשון</button><a class="btn" href="#roster">לסידור המשמרות</a></div></div><div class="card sand"><h2>כתובת האפליקציה</h2><p class="t" style="font-size:18px">${esc(location.host)}</p><p class="mute">זה הקישור שהעובדים פותחים בטלפון.</p></div></div>`;
+ const ins=act.filter(([id])=>openPunch(id)),outs=act.filter(([id])=>!openPunch(id));
+ const yd=new Date(now);yd.setDate(yd.getDate()-1);
+ const tsh=[...(IDX[ymd(yd)]||[]).filter(([,s])=>shRange(s)[1]>now),...(IDX[td]||[])];
+ let mins=0,cost=0,tips=0,fcst=0;const roles={},share=new Date().getDate()/new Date(cy,cm+1,0).getDate();
+ for(const[id,e]of staffList(true)){const m=month(id,cy,cm),sal=m.monthly?m.wage*share:0;mins+=m.min;cost+=m.monthly?sal+m.travel:m.total;fcst+=m.total;tips+=m.tips;
+  if(m.monthly&&m.hasPay){const r=e.role||'אחר';(roles[r]=roles[r]||{m:0,c:0}).c+=sal}
+  for(const p of m.ps){const k=calc(p),r=(p.sid&&S.shifts[p.sid]&&S.shifts[p.sid].role)||e.role||'אחר',o=roles[r]=roles[r]||{m:0,c:0};o.m+=k.min;if(!m.monthly)o.c+=m.rate*k.w/60}}
+ let open=0;const endM=new Date(cy,cm+1,1).getTime(),lim=now+14*864e5;
+ for(const[sid,s]of Object.entries(S.shifts)){if(!s||!s.date)continue;const[a,b]=shRange(s),r=roster(sid);
+  if(a>now&&a<endM)for(const id of r){const p=payOf(id)||{};if(p.type!=='monthly')fcst+=(+p.rate||0)*(b-a)/36e5+(+p.travel||0)}
+  if(a>=now&&a<=lim)open+=Math.max(0,(+s.need||1)-r.length)}
+ const rack=ins.map(([id,e])=>{const op=openPunch(id);return `<div class="slip" style="border-color:${colorOf(id)}"><div class="grow"><b>${esc(e.name)}</b> <span class="pill">${esc(e.role||'')}</span><div class="small mute">נכנס/ה ב־${T(hm(new Date(op.in)))}${op.src==='kiosk'?' · בטאבלט':''}</div></div><span class="t big" data-since="${op.in}">${D((now-op.in)/6e4)}</span><button class="btn sm" data-act="out" data-id="${id}">יציאה</button></div>`}).join('');
+ const today=tsh.map(([sid,s])=>{const r=roster(sid),[a,b]=shRange(s),need=+s.need||1;
+  const ppl=r.map(id=>{const ps=punches(id).filter(p=>p.sid===sid||(p.in>a-2*36e5&&p.in<b));const op=ps.find(p=>!p.out);const st=op?'<span class="pill ok">במשמרת</span>':ps.length?'<span class="pill">סיים/ה</span>':a<now?'<span class="pill bad">עוד לא החתים/ה</span>':'';return `<span class="nm">${nameDot(id)} ${st}</span>`}).join(' ');
+  return `<div class="sh ${fc(r.length,need)} click" data-act="shift" data-id="${esc(sid)}" role="button" tabindex="0"><span class="t"><b>${esc(s.start)}–${esc(s.end)}</b></span><span class="pill">${esc(s.role)}</span><span class="pill ${r.length>=need?'ok':'bad'}">${r.length}/${need}</span><span class="names">${ppl||'<span class="mute small">אף אחד לא משובץ</span>'}</span></div>`}).join('');
+ const al=alerts();
+ const rl=Object.entries(roles).sort((a,b)=>b[1].c-a[1].c||b[1].m-a[1].m),mx=Math.max(1,...rl.map(([,o])=>o.c));
+ const feed=[];for(const p of Object.values(S.log))if(p&&p.t)feed.push({at:p.at,w:who(p),t:p.t,k:p.cat||'כללי'});
+ for(const[id,e]of staffList(true))for(const p of punches(id))if(p.note&&p.out&&p.out>now-10*864e5)feed.push({at:p.out,w:e.name,t:p.note,k:'סוף משמרת'});
+ feed.sort((a,b)=>b.at-a.at);
+ return `<div class="hd"><div><h1>מה קורה בפאב עכשיו</h1><div class="mute">${dayLabel(td)}</div></div></div>
+ <div class="g2"><div class="tc"><div class="hd" style="margin:0"><h2>במשמרת עכשיו</h2><span class="pill ${ins.length?'ok':''}">${ins.length}</span></div>
+  <div class="rack">${rack||'<div class="empty">אף אחד לא במשמרת כרגע</div>'}</div>
+  ${outs.length?`<div class="hd" style="margin:0"><select id="qin" aria-label="עובד להחתמה" style="flex:1 1 180px">${outs.map(([id,e])=>`<option value="${esc(id)}">${esc(e.name)}</option>`).join('')}</select><button class="btn g" data-act="qin">החתמת כניסה</button></div>`:''}</div>
+  <div class="card"><div class="hd"><h2>המשמרות של היום</h2><span class="sp"></span><button class="btn sm" data-act="newshift" data-d="${td}">+ משמרת</button></div>${today||'<p class="mute">אין משמרות היום.</p>'}</div></div>
+ <div class="kpis">${kpi('שעות עבודה ב'+MON[cm],H(mins))}${kpi('עלות שכר עד היום',money(cost),'ברוטו, משכורות חודשיות לפי חלק החודש')}${kpi('צפי לסוף החודש',money(fcst),'כולל המשמרות שכבר משובצות')}${kpi('מקומות פתוחים',open,'ב־14 הימים הקרובים')}</div>
+ <div class="g2"><div class="card"><h2 style="margin-bottom:8px">דורש טיפול</h2><div class="list">${al.length?al.join(''):'<p class="mute">הכול מסודר.</p>'}</div></div>
+  <div class="card"><h2 style="margin-bottom:8px">שעות ועלות לפי תפקיד, ${MON[cm]}</h2>${rl.length?rl.map(([r,o])=>`<div style="margin:10px 0"><div class="hd" style="margin:0"><b>${esc(r)}</b><span class="sp"></span><span class="small mute">${H(o.m)} שעות</span> ${money(o.c)}</div><div class="bar"><i style="width:${Math.max(2,o.c/mx*100)}%"></i></div></div>`).join(''):'<p class="mute">עוד אין שעות החודש.</p>'}${tips?`<p class="small mute">טיפים שדווחו החודש: ${money(tips)}</p>`:''}</div></div>
+ <div class="card"><div class="hd"><h2>מה כתבו לאחרונה</h2><span class="sp"></span><a href="#board" class="small">ללוח ההודעות</a></div><div class="list">${feed.slice(0,8).map(f=>`<div class="li"><div class="grow"><b>${esc(f.w)}</b> <span class="pill">${esc(f.k)}</span> <span class="small mute">${ago(f.at)}</span><div class="txt">${esc(f.t)}</div></div></div>`).join('')||'<p class="mute">עוד אין הערות. הערות מסוף משמרת והודעות מהלוח יופיעו כאן.</p>'}</div></div>`;
+}
+function alerts(){const out=[],now=NOW();
+ for(const[id,e]of staffList(true)){
+  for(const[rid,r]of Object.entries(S.reqs[id]||{}))if(r&&r.st==='open')out.push(`<div class="li"><div class="grow"><b>${esc(e.name)}</b> מבקש/ת תיקון: ${esc(dayShort(r.d))} ${T(r.a+'–'+r.b)}${r.note?`<div class="small mute">${esc(r.note)}</div>`:''}</div><button class="btn sm g" data-act="rok" data-id="${esc(id)}" data-r="${esc(rid)}">אישור</button><button class="btn sm" data-act="rno" data-id="${esc(id)}" data-r="${esc(rid)}">דחייה</button></div>`);
+  const op=openPunch(id);if(op&&now-op.in>14*36e5)out.push(`<div class="li"><div class="grow"><b>${esc(e.name)}</b> במשמרת כבר ${D((now-op.in)/6e4)} שעות. אולי שכח/ה להחתים יציאה.</div><button class="btn sm" data-act="pedit" data-id="${esc(id)}" data-p="${esc(op.pid)}">תיקון</button></div>`);
+  if(e.active!==false){const p=S.pay[id]||{};
+   if(!S.hasPin[id]||!e.phone)out.push(`<div class="li"><div class="grow">ל<b>${esc(e.name)}</b> ${!e.phone?'אין מספר טלפון':'אין קוד כניסה'}, ולכן הוא לא יכול להיכנס לאפליקציה.</div><button class="btn sm" data-act="emp" data-id="${esc(id)}">הוספה</button></div>`);
+   if(!p.rate&&!p.salary)out.push(`<div class="li"><div class="grow">לא הוזן תעריף ל<b>${esc(e.name)}</b>, ולכן השכר שלו לא מחושב.</div><button class="btn sm" data-act="emp" data-id="${esc(id)}">הזנה</button></div>`);
+   else if(p.type!=='monthly'&&+p.rate<MINW)out.push(`<div class="li"><div class="grow">התעריף של <b>${esc(e.name)}</b> (${rateTxt(p.rate)}) נמוך משכר המינימום לשעה, ${rateTxt(MINW)}.</div><button class="btn sm" data-act="emp" data-id="${esc(id)}">עדכון</button></div>`)}}
+ for(const[sid,s]of Object.entries(S.shifts)){if(!s||!s.date)continue;const[a]=shRange(s);if(a<now||a>now+3*864e5)continue;const n=roster(sid).length,need=+s.need||1;if(n<need)out.push(`<div class="li"><div class="grow">חסר${need-n>1?'ים '+(need-n):' אחד'} ב<b>${esc(s.role)}</b>, ${esc(dayShort(s.date))} ${T(s.start)}</div><button class="btn sm" data-act="shift" data-id="${esc(sid)}">שיבוץ</button></div>`)}
+ return out}
+
+function vRoster(){
+ const first=new Date(mY,mM,1),last=new Date(mY,mM+1,0),start=new Date(first);start.setDate(1-first.getDay());const end=new Date(last);end.setDate(last.getDate()+(6-last.getDay()));
+ const td=ymd(new Date(NOW()));let cnt=0,mins=0,open=0;
+ for(const[sid,s]of Object.entries(S.shifts)){if(!s||!s.date)continue;const d=pday(s.date);if(d.getMonth()!==mM||d.getFullYear()!==mY)continue;cnt++;const[a,b]=shRange(s),n=roster(sid).length;mins+=(b-a)/6e4*n;open+=Math.max(0,(+s.need||1)-n)}
+ let h=`<div class="hd"><h1>סידור משמרות</h1><span class="sp"></span>${mnav()}<button class="btn y" data-act="newshift">+ משמרת</button></div><p class="mute" style="margin-top:-4px">${cnt} משמרות · ${H(mins)} שעות עבודה משובצות · ${open?`<b style="color:var(--red)">${open} מקומות פתוחים</b>`:cnt?'כל המקומות מאוישים':'עוד לא נבנה סידור לחודש הזה'}</p>`;
+ if(narrow.matches)return h+`<div class="card">${agenda(ymd(first),last.getDate(),{mgr:true})}</div>`;
+ h+='<div class="cal">'+DOW.map(x=>`<div class="dh">${x}</div>`).join('');
+ for(let d=new Date(start);d<=end;d.setDate(d.getDate()+1)){const ds=ymd(d),o=d.getMonth()!==mM;
+  h+=`<div class="c${o?' o':''}${ds===td?' td':''}" data-act="newshift" data-d="${ds}"><span class="n">${d.getDate()}</span>${(IDX[ds]||[]).map(([sid,s])=>{const n=roster(sid).length,need=+s.need||1;return `<button class="chip ${fc(n,need)}" data-act="shift" data-id="${esc(sid)}" title="${esc(s.role)} ${esc(s.start)}–${esc(s.end)}"><span class="t">${esc(s.start)}</span> ${esc(s.role)} · ${n}/${need}</button>`}).join('')}</div>`}
+ return h+'</div><div class="legend"><span><i style="border-color:var(--ok)"></i>מאוישת</span><span><i style="border-color:var(--y)"></i>חסרים אנשים</span><span><i style="border-color:var(--red)"></i>אף אחד לא משובץ</span><span>לחיצה על יום מוסיפה משמרת, לחיצה על משמרת פותחת אותה</span></div>';
+}
+function agenda(ds0,n,o){const d0=pday(ds0);let h='';
+ for(let i=0;i<n;i++){const d=new Date(d0);d.setDate(d0.getDate()+i);const ds=ymd(d);let list=IDX[ds]||[];
+  if(o.emp&&fil==='mine')list=list.filter(([sid])=>roster(sid).includes(o.emp));
+  if(o.emp&&fil==='open')list=list.filter(([sid,s])=>roster(sid).length<(+s.need||1));
+  if(!list.length)continue;
+  h+=`<div class="ag"><div class="agd"><b>${d.getDate()}</b><span>${DOW[d.getDay()]} · ${MON[d.getMonth()]}</span></div><div>${list.map(([sid,s])=>shRow(sid,s,o)).join('')}</div></div>`}
+ return h||`<div class="empty">${o.emp?(fil==='all'?'עוד אין משמרות בטווח הזה':'אין משמרות שמתאימות לסינון'):'אין משמרות בחודש הזה. לחצו "+ משמרת" כדי להתחיל.'}</div>`}
+function shRow(sid,s,o){const r=roster(sid),need=+s.need||1,n=r.length,[a,b]=shRange(s),now=NOW();let act='';
+ if(o.emp&&b>now){const me=r.includes(o.emp);
+  if(me){const bySet=(s.staff||[]).includes(o.emp)&&!selfSigned(sid,o.emp),late=a-now<C().lockH*36e5;act='<span class="pill ok">את/ה במשמרת</span>'+(isMgr()||(!bySet&&!late)?`<button class="btn sm" data-act="unsign" data-id="${esc(sid)}">ביטול</button>`:`<span class="small mute">${bySet?'שובצת על ידי המנהל':'לביטול צריך לדבר עם המנהל'}</span>`)}
+  else if(n<need)act=`<button class="btn sm y" data-act="sign" data-id="${esc(sid)}">אני רוצה את המשמרת</button>`;
+  else act='<span class="small mute">מלאה</span>'}
+ const attrs=o.mgr?` click" data-act="shift" data-id="${esc(sid)}" role="button" tabindex="0`:'';
+ return `<div class="sh ${fc(n,need)}${attrs}"><span class="t"><b>${esc(s.start)}–${esc(s.end)}</b></span><span class="pill">${esc(s.role)}</span><span class="pill ${n>=need?'ok':'bad'}">${n}/${need}</span><span class="names">${r.map(nameDot).join('')||'<span class="mute small">עוד אין אף אחד</span>'}</span>${s.note?`<span class="small mute">${esc(s.note)}</span>`:''}<span class="sp"></span>${act}</div>`}
+function shiftModal(sid,ds){openM(()=>{const c=C(),s=sid?S.shifts[sid]:{date:ds||ymd(new Date(NOW())),start:'19:00',end:'01:00',role:c.roles[0],need:2,staff:[],note:''};if(!s)return '<p>המשמרת נמחקה.</p>';
+ const r=sid?roster(sid):[],roles=[...new Set([...c.roles,s.role].filter(Boolean))];
+ const ppl=staffList().concat(staffList(true).filter(([id,e])=>e.active===false&&r.includes(id)));
+ return `<h2>${sid?'עריכת משמרת':'משמרת חדשה'}</h2><form data-form="shift" data-id="${esc(sid||'')}" class="stack-f" style="margin-top:14px">
+ <div class="f2"><label>תאריך<input type="date" name="date" value="${esc(s.date)}" required></label><label>התחלה<input type="time" name="start" value="${esc(s.start)}" required></label><label>סיום<input type="time" name="end" value="${esc(s.end)}" required></label></div>
+ <div class="f2"><label>תפקיד<select name="role">${roles.map(x=>`<option${x===s.role?' selected':''}>${esc(x)}</option>`).join('')}</select></label><label>כמה עובדים צריך<input type="number" name="need" min="1" max="30" value="${+s.need||1}"></label>${sid?'':`<label>לחזור כל שבוע<select name="rep">${[0,1,2,3,4,5,6,7,8].map(i=>`<option value="${i}">${i?i+' שבועות נוספים':'לא'}</option>`).join('')}</select></label>`}</div>
+ <label>הערה שכולם יראו<input name="note" value="${esc(s.note||'')}" maxlength="200" placeholder="אירוע סגור, 40 איש"></label>
+ <fieldset><legend>מי במשמרת</legend>${ppl.length?ppl.map(([id,e])=>`<label class="chk"><input type="checkbox" name="staff" value="${esc(id)}"${r.includes(id)?' checked':''}>${nameDot(id)}<span class="small mute">${esc(e.role||'')}${selfSigned(sid,id)?' · נרשם/ה לבד':''}</span></label>`).join(''):'<p class="mute">עוד אין עובדים.</p>'}</fieldset>
+ <div class="hd"><button class="btn y">שמירה</button>${sid?`<button type="button" class="btn danger" data-act="delshift" data-id="${esc(sid)}">מחיקת המשמרת</button>`:''}</div></form>`})}
+
+function vTeam(){
+ let h=`<div class="hd"><h1>עובדים</h1><span class="sp"></span><button class="btn y" data-act="emp">+ עובד חדש</button></div>`;
+ const act=staffList(),ina=staffList(true).filter(([,e])=>e.active===false);
+ h+=act.length?`<div class="grid">${act.map(([id,e])=>ecard(id,e)).join('')}</div>`:'<div class="empty">עוד אין עובדים. לחצו "+ עובד חדש".</div>';
+ if(ina.length)h+=`<details style="margin-top:20px"><summary>לא פעילים (${ina.length})</summary><div class="grid" style="margin-top:12px">${ina.map(([id,e])=>ecard(id,e)).join('')}</div></details>`;
+ return h}
+function ecard(id,e){const op=openPunch(id),n=new Date(NOW()),m=month(id,n.getFullYear(),n.getMonth()),nx=upcoming(id)[0],p=S.pay[id]||{};
+ const st=op?`<span class="pill ok">במשמרת מ־${T(hm(new Date(op.in)))}</span>`:nx&&nx[1].date===ymd(n)?`<span class="pill warn">היום ב־${T(nx[1].start)}</span>`:'<span class="pill">לא במשמרת</span>';
+ return `<div class="card click" data-act="emp" data-id="${esc(id)}" role="button" tabindex="0"><div class="hd" style="margin:0"><i class="dot" style="background:${colorOf(id)}"></i><b style="font-size:18px">${esc(e.name)}</b><span class="pill">${esc(e.role||'')}</span><span class="sp"></span>${st}</div>
+ <div class="trio"><div><span>שעות החודש</span><b>${H(m.min)}</b></div><div><span>שכר החודש</span><b>${money(m.total)}</b></div><div><span>${p.type==='monthly'?'משכורת':'לשעה'}</span><b>${p.type==='monthly'?money(p.salary):p.rate?rateTxt(p.rate):'—'}</b></div></div>
+ <div class="small mute">${nx?'משמרת הבאה: '+esc(dayShort(nx[1].date))+' '+T(nx[1].start)+' · '+esc(nx[1].role):'אין משמרות קרובות'} · ${e.phone&&S.hasPin[id]?'יכול/ה להיכנס לאפליקציה':'<span style="color:var(--red)">עוד אין פרטי כניסה</span>'}</div></div>`}
+function empModal(id){openM(()=>{const c=C(),e=id?S.staff[id]:null;if(id&&!e)return '<p>העובד לא נמצא.</p>';
+ const E=e||{name:'',role:c.roles[0],active:true,phone:''},P=(id&&S.pay[id])||{type:'hourly'},roles=[...new Set([...c.roles,E.role].filter(Boolean))],hp=id&&S.hasPin[id];
+ let h=`<h2>${id?esc(E.name):'עובד חדש'}</h2><form data-form="emp" data-id="${esc(id||'')}" data-type="${P.type==='monthly'?'monthly':'hourly'}" class="stack-f" style="margin-top:14px">
+ <div class="f2"><label>שם<input name="name" value="${esc(E.name)}" required maxlength="60"></label><label>תפקיד עיקרי<select name="role">${roles.map(x=>`<option${x===E.role?' selected':''}>${esc(x)}</option>`).join('')}</select></label><label>טלפון, לכניסה לאפליקציה<input name="phone" type="tel" inputmode="tel" dir="ltr" value="${esc(E.phone||'')}"></label></div>
+ <div class="f2"><label>קוד כניסה, 4 ספרות<input name="pin" inputmode="numeric" maxlength="4" autocomplete="off" dir="ltr" placeholder="${hp?'מוגדר. כותבים קוד חדש כדי להחליף':'למשל 4821'}"></label><label>מצב<select name="active"><option value="1"${E.active!==false?' selected':''}>פעיל</option><option value="0"${E.active===false?' selected':''}>לא פעיל, לא יכול להיכנס</option></select></label></div>
+ <div class="f2"><label>סוג שכר<select name="type"><option value="hourly"${P.type!=='monthly'?' selected':''}>לפי שעה</option><option value="monthly"${P.type==='monthly'?' selected':''}>משכורת חודשית</option></select></label><label class="hourly">תעריף לשעה (₪)<input name="rate" type="number" step="0.01" min="0" inputmode="decimal" value="${P.rate||''}"></label><label class="monthly">משכורת חודשית (₪)<input name="salary" type="number" step="1" min="0" value="${P.salary||''}"></label><label>נסיעות ליום עבודה (₪)<input name="travel" type="number" step="0.1" min="0" value="${P.travel||''}"></label></div>
+ <label>הערות פרטיות, רק אתה רואה<textarea name="notes" maxlength="2000">${esc(P.notes||'')}</textarea></label>
+ <div class="hd"><button class="btn y">שמירה</button>${id?`<button type="button" class="btn" data-act="asemp" data-id="${esc(id)}">לראות את האפליקציה כמו העובד</button>`:''}</div></form>`;
+ if(id){const m=month(id,mY,mM);
+  h+=`<div class="hd" style="margin-top:26px"><h2>דיווחי שעות</h2><span class="sp"></span>${mnav()}</div>
+  <div class="trio"><div><span>שעות</span><b>${H(m.min)}</b></div><div><span>שכר ונסיעות</span><b>${money(m.total)}</b></div><div><span>טיפים</span><b>${money(m.tips)}</b></div></div>
+  <table class="stack"><thead><tr><th>תאריך</th><th>כניסה</th><th>יציאה</th><th class="n">שעות</th><th class="n">שכר</th><th>הערה</th><th></th></tr></thead><tbody>${m.ps.slice().reverse().map(p=>prow(id,p,m)).join('')||'<tr><td colspan="7" class="mute">אין דיווחים בחודש הזה</td></tr>'}</tbody></table>
+  <div style="margin-top:12px"><button class="btn sm" data-act="padd" data-id="${esc(id)}">+ דיווח ידני</button></div>`}
+ return h})}
+function prow(id,p,m){const k=calc(p),di=new Date(p.in);
+ return `<tr><td>${DOW[di.getDay()]} ${di.getDate()}.${di.getMonth()+1}${k.sb?' <span class="pill warn">שבת</span>':''}${k.night?' <span class="pill">לילה</span>':''}</td><td>${T(hm(di))}${p.src==='kiosk'?' <span class="small mute">טאבלט</span>':''}</td><td>${p.out?T(hm(new Date(p.out))):'<span class="pill ok">במשמרת</span>'}${p.ed?' <span class="pill bad" title="השעה הוזנה או תוקנה ידנית">נערך</span>':''}</td><td class="n">${D(k.min)}</td><td class="n">${m.monthly?'':money(m.rate*k.w/60)}</td><td>${esc(p.note||'')}${+p.tips?` <span class="small mute">טיפים ₪${+p.tips}</span>`:''}</td><td><button class="btn sm" data-act="pedit" data-id="${esc(id)}" data-p="${esc(p.pid)}">עריכה</button></td></tr>`}
+function punchModal(id,pid){openM(()=>{const e=S.staff[id];if(!e)return '<p>העובד לא נמצא.</p>';const p=pid?punches(id).find(x=>x.pid===pid):null;if(pid&&!p)return '<p>הדיווח נמחק.</p>';const di=p?new Date(p.in):new Date(NOW());
+ return `<h2>${pid?'עריכת דיווח':'דיווח ידני'} · ${esc(e.name)}</h2><form data-form="punch" data-id="${esc(id)}" data-p="${esc(pid||'')}" class="stack-f" style="margin-top:14px">
+ <div class="f2"><label>תאריך<input type="date" name="date" value="${ymd(di)}" required></label><label>כניסה<input type="time" name="in" value="${p?hm(di):'19:00'}" required></label><label>יציאה<input type="time" name="out" value="${p?(p.out?hm(new Date(p.out)):''):'01:00'}"></label><label>טיפים (₪)<input type="number" name="tips" min="0" value="${p&&+p.tips?+p.tips:''}"></label></div>
+ <label>הערה<input name="note" value="${esc(p?p.note||'':'')}" maxlength="600"></label>
+ <p class="small mute">שעת יציאה מוקדמת משעת הכניסה נספרת ליום שאחרי. משאירים ריק אם העובד עדיין במשמרת.</p>
+ <div class="hd"><button class="btn y">שמירה</button>${pid?`<button type="button" class="btn danger" data-act="pdel" data-id="${esc(id)}" data-p="${esc(pid)}">מחיקת הדיווח</button>`:''}<button type="button" class="btn" data-act="back">חזרה</button></div></form>`})}
+function sendInfo(id,pin){const e=S.staff[id]||{},ph=String(e.phone||'').replace(/\D/g,''),intl=ph.startsWith('0')?'972'+ph.slice(1):ph;
+ const msg=`היי ${String(e.name||'').split(' ')[0]}, זו האפליקציה של המשמרות בשיטה:\n${location.origin}\nנכנסים עם מספר הטלפון שלך והקוד ${pin}.\nאחרי הכניסה כדאי להוסיף אותה למסך הבית, ומשם מחתימים שעון ונרשמים למשמרות.`;
+ closeAll();openM(()=>`<h2>לשלוח ל${esc(e.name)} את פרטי הכניסה</h2><p class="mute">הקוד נשמר מוצפן, ולכן זו הפעם היחידה שרואים אותו כאן.</p><textarea readonly id="msgtxt" style="min-height:150px">${esc(msg)}</textarea><div class="hd" style="margin-top:12px">${intl?`<a class="btn g" href="https://wa.me/${esc(intl)}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">שליחה בוואטסאפ</a>`:''}<button class="btn" data-act="copymsg">העתקה</button><button class="btn" data-act="close">סגירה</button></div>`)}
+
+function vHours(){
+ const rows=staffList(true).map(([id,e])=>[id,e,month(id,mY,mM)]).filter(([,e,m])=>e.active!==false||m.ps.length);
+ const t={n:0,min:0,a:0,b:0,x:0,sb:0,wage:0,travel:0,total:0,tips:0};
+ for(const[,,m]of rows){t.n+=m.ps.length;for(const k of['min','a','b','x','sb','wage','travel','total','tips'])t[k]+=m[k]}
+ const c=C();
+ return `<div class="hd"><h1>שעות ושכר</h1><span class="sp"></span>${mnav()}<button class="btn" data-act="copy">העתקת הטבלה לאקסל</button></div>
+ <div class="kpis">${kpi('שעות עבודה',H(t.min))}${kpi('שכר ונסיעות',money(t.total),'ברוטו, לפני עלויות מעסיק')}${kpi('שעות נוספות',H(t.b+t.x),'125% ו־150%')}${kpi('טיפים שדווחו',money(t.tips))}</div>
+ <div class="card scroll"><table><thead><tr><th>עובד</th><th class="n">משמרות</th><th class="n">שעות</th><th class="n">100%</th><th class="n">125%</th><th class="n">150%</th><th class="n">בשבת</th><th class="n">תעריף</th><th class="n">שכר</th><th class="n">נסיעות</th><th class="n">סה״כ</th><th class="n">טיפים</th></tr></thead>
+ <tbody>${rows.map(([id,e,m])=>`<tr class="click" data-act="emp" data-id="${esc(id)}"><td><span class="nm">${nameDot(id)}</span><div class="small mute">${esc(e.role||'')}</div></td><td class="n">${m.ps.length}</td><td class="n">${H(m.min)}</td><td class="n">${H(m.a)}</td><td class="n">${H(m.b)}</td><td class="n">${H(m.x)}</td><td class="n">${H(m.sb)}</td><td class="n">${m.monthly?'חודשי':m.rate?rateTxt(m.rate):'<span class="pill bad">חסר</span>'}</td><td class="n">${money(m.wage)}</td><td class="n">${money(m.travel)}</td><td class="n"><b>${money(m.total)}</b></td><td class="n">${money(m.tips)}</td></tr>`).join('')||'<tr><td colspan="12" class="mute">אין עובדים</td></tr>'}</tbody>
+ <tfoot><tr><td>סה״כ</td><td class="n">${t.n}</td><td class="n">${H(t.min)}</td><td class="n">${H(t.a)}</td><td class="n">${H(t.b)}</td><td class="n">${H(t.x)}</td><td class="n">${H(t.sb)}</td><td></td><td class="n">${money(t.wage)}</td><td class="n">${money(t.travel)}</td><td class="n">${money(t.total)}</td><td class="n">${money(t.tips)}</td></tr></tfoot></table></div>
+ <p class="small mute">החישוב: שעות נוספות אחרי ${c.day} שעות ביום, או אחרי ${c.night} שעות במשמרת לילה (לפחות שעתיים בין 22:00 ל־06:00). שעתיים ראשונות ב־125%, ומשם 150%. ${c.sbOn?`בשבת, משישי ${c.sbFrom} עד מוצאי שבת ${c.sbTo}, נוספים 50%.`:''} ${c.brk?`במשמרת מעל 6 שעות מנוכות ${c.brk} דקות הפסקה.`:''} משכורת חודשית מוצגת במלואה. אפשר לשנות הכול בהגדרות. זה חישוב עזר, התלוש עצמו נעשה אצל מנהל החשבונות.</p>`}
+function hoursTSV(){const L=[['עובד','תפקיד','משמרות','שעות','100%','125%','150%','שבת','תעריף','שכר','נסיעות','סה"כ','טיפים'].join('\t')];const f=m=>(Math.round(m/6)/10).toFixed(1);
+ for(const[id,e]of staffList(true)){const m=month(id,mY,mM);if(e.active===false&&!m.ps.length)continue;L.push([e.name,e.role||'',m.ps.length,f(m.min),f(m.a),f(m.b),f(m.x),f(m.sb),m.monthly?'חודשי':m.rate,Math.round(m.wage),Math.round(m.travel),Math.round(m.total),Math.round(m.tips)].join('\t'))}return L.join('\n')}
+
+function vBoard(){const mgr=isMgr()&&!asEmp,me=ME&&ME.eid;const L=Object.entries(S.log).filter(([,p])=>p&&p.t).sort((a,b)=>(b[1].pin?1:0)-(a[1].pin?1:0)||b[1].at-a[1].at);
+ return `<div class="hd"><h1>לוח הודעות</h1></div><div class="g2"><form class="card stack-f" data-form="post"><h2>הודעה חדשה</h2><label>נושא<select name="cat" id="pcat">${CATS.map(c=>`<option>${c}</option>`).join('')}</select></label><label>מה קורה?<textarea name="t" id="ptxt" maxlength="1000" required placeholder="מה חסר במלאי, תקלה, לקוח שחשוב לזכור, מישהו מחפש החלפה"></textarea></label><div><button class="btn y">פרסום</button></div></form>
+ <div class="card">${L.length?`<div class="list">${L.map(([id,p])=>`<div class="li"><i class="dot" style="background:${p.eid?colorOf(p.eid):'var(--y)'}"></i><div class="grow"><div><b>${esc(who(p))}</b>${p.mgr?' <span class="pill">מנהל</span>':''} <span class="pill">${esc(p.cat||'כללי')}</span>${p.pin?' <span class="pill warn">נעוץ</span>':''} <span class="small mute">${ago(p.at)}</span></div><div class="txt">${esc(p.t)}</div></div>${mgr?`<button class="btn sm" data-act="lpin" data-id="${esc(id)}">${p.pin?'ביטול נעיצה':'נעיצה'}</button>`:''}${mgr||(me&&p.eid===me)?`<button class="btn sm danger" data-act="ldel" data-id="${esc(id)}">מחיקה</button>`:''}</div>`).join('')}</div>`:'<div class="empty">עוד אין הודעות. כאן כותבים מה חסר במלאי, תקלות, ועדכונים למשמרת הבאה.</div>'}</div></div>`}
+
+function vSetup(){const c=C();
+ return `<div class="hd"><h1>הגדרות</h1></div><div class="g2"><form class="card stack-f" data-form="cfg">
+ <h2>חישוב שכר</h2>
+ <div class="f2"><label>יום עבודה רגיל (שעות)<input type="number" step="0.1" name="day" value="${c.day}"></label><label>משמרת לילה (שעות)<input type="number" step="0.1" name="night" value="${c.night}"></label><label>הפסקה לא משולמת במשמרת מעל 6 שעות (דקות)<input type="number" name="brk" min="0" value="${c.brk}"></label></div>
+ <p class="small mute">ברירת המחדל לפי חוק שעות עבודה ומנוחה בשבוע של 5 ימים: 8.6 שעות ביום ו־7 שעות במשמרת לילה. אחריהן שעתיים ב־125% ומשם 150%.</p>
+ <div class="f2"><label>תוספת שבת 50%<select name="sbOn"><option value="1"${c.sbOn?' selected':''}>פעילה</option><option value="0"${c.sbOn?'':' selected'}>כבויה</option></select></label><label>מיום שישי בשעה<input type="time" name="sbFrom" value="${esc(c.sbFrom)}"></label><label>עד מוצאי שבת בשעה<input type="time" name="sbTo" value="${esc(c.sbTo)}"></label></div>
+ <h2>משמרות</h2>
+ <div class="f2"><label>עובד יכול לבטל משמרת עד (שעות לפני)<input type="number" name="lockH" min="0" value="${c.lockH}"></label></div>
+ <label>תפקידים, אחד בכל שורה<textarea name="roles" rows="8">${esc(c.roles.join('\n'))}</textarea></label>
+ <div><button class="btn y">שמירת הגדרות</button></div></form>
+ <div class="stack-f"><div class="card sand"><h2>איך העובדים נכנסים</h2><ol style="padding-inline-start:20px;line-height:1.75;margin-bottom:0"><li>בלשונית "עובדים" מוסיפים לכל עובד טלפון וקוד של 4 ספרות.</li><li>אחרי השמירה אפשר לשלוח לו בוואטסאפ את הקישור והקוד.</li><li>העובד פותח את <b class="t">${esc(location.host)}</b> בטלפון, נכנס, ומוסיף למסך הבית.</li><li>מי שבלי טלפון מחתים בטאבלט בפאב, עם אותו קוד.</li></ol></div>
+ <div class="card"><h2>מי רואה מה</h2><p style="margin-bottom:0">שכר, שעות והערות פרטיות של כל העובדים רואה רק אתה. כל עובד רואה את סידור המשמרות ואת לוח ההודעות, ואת השעות והשכר של עצמו בלבד. הטאבלט רואה רק שמות ומי במשמרת.</p></div>
+ <form class="card stack-f" data-form="password"><h2>סיסמת מנהל</h2><label>הסיסמה הנוכחית<input type="password" name="old" id="pw-o" autocomplete="current-password" dir="ltr" required></label><label>סיסמה חדשה, לפחות 6 תווים<input type="password" name="code" id="pw-n" autocomplete="new-password" dir="ltr" required minlength="6"></label><div><button class="btn">החלפת סיסמה</button></div><p class="small mute" style="margin:0">החלפה מנתקת את מסך הניהול בכל שאר המכשירים.</p></form></div></div>`}
+
+function vKioskInfo(){return `<div class="hd"><h1>טאבלט נוכחות</h1></div><div class="g2"><div class="card"><h2>להפוך את המכשיר הזה לשעון נוכחות</h2><p>המכשיר יציג רק את שמות העובדים. כל עובד לוחץ על השם שלו, מקליד את הקוד בן 4 הספרות, ומחתים כניסה או יציאה. אין בו שכר, שעות או הערות.</p><p class="mute">מסך הניהול ייסגר במכשיר הזה. כדי לחזור לניהול, יוצאים ממצב טאבלט ונכנסים שוב עם הטלפון והסיסמה שלך.</p><button class="btn y" data-act="kstart">הפעלת מצב טאבלט כאן</button></div>
+ <div class="card"><h2>טאבלט שאבד או נגנב</h2><p>הכפתור הזה מנתק את כל מכשירי הטאבלט מיד. אחר כך מפעילים מצב טאבלט מחדש במכשיר הנכון.</p><button class="btn danger" data-act="krevoke">ניתוק כל הטאבלטים</button></div></div>`}
+function vKiosk(){const act=staffList(),td=ymd(new Date(NOW()));
+ return `<div class="hd"><div><h1>שעון נוכחות</h1><div class="mute">${dayLabel(td)}</div></div><span class="sp"></span><div class="clock t" id="kclock">${hm(new Date(NOW()))}</div></div>
+ <p class="mute">לוחצים על השם, מקלידים את הקוד, ומחתימים כניסה או יציאה.</p>
+ <div class="kgrid">${act.map(([id,e])=>{const o=S.open[id];return `<button class="ktile${o?' in':''}" data-act="ktap" data-id="${esc(id)}"><span class="nm"><i class="dot" style="background:${colorOf(id)}"></i><span class="mute">${esc(e.role||'')}</span></span><b>${esc(e.name)}</b><span>${o?'במשמרת מ־'+T(hm(new Date(o)))+'. לחיצה ליציאה':'לחיצה לכניסה'}</span></button>`}).join('')||'<div class="empty">עוד אין עובדים במערכת.</div>'}</div>
+ <h2 style="margin-bottom:10px">המשמרות של היום</h2>${(IDX[td]||[]).map(([sid,s])=>shRow(sid,s,{})).join('')||'<p class="mute">אין משמרות היום.</p>'}
+ <div style="margin-top:28px"><button class="btn" data-act="kexit">יציאה ממצב טאבלט</button></div>`}
+
+/* ---------- employee views ---------- */
+function vMe(){const id=myId(),e=S.staff[id],op=openPunch(id),now=NOW(),n=new Date(now),m=month(id,n.getFullYear(),n.getMonth()),up=upcoming(id);
+ const nx=up[0],long=op&&now-op.in>14*36e5;
+ const card=`<div class="tc"><div class="hd" style="margin:0"><span class="pill ${op?'ok':''}">${op?'במשמרת':'לא במשמרת'}</span><span class="sp"></span><span class="small mute">${dayLabel(ymd(n))}</span></div>
+ ${op?`<div><div class="small mute">זמן במשמרת</div><div class="clock t" data-since="${op.in}">${D((now-op.in)/6e4)}</div><div>נכנסת ב־${T(hm(new Date(op.in)))}${long?' · <b style="color:var(--red)">שכחת להחתים יציאה? ביציאה אפשר לתקן את השעה</b>':''}</div></div>`
+ :`<div><div class="small mute">השעה עכשיו</div><div class="clock t" id="kclock">${hm(n)}</div><div>${nx?'המשמרת הבאה שלך: '+esc(dayShort(nx[1].date))+' '+T(nx[1].start+'–'+nx[1].end)+' · '+esc(nx[1].role):'אין לך משמרות קרובות. <a href="#month">להירשם למשמרת</a>'}</div></div>`}
+ <button class="stamp${op?' out':''}" data-act="${op?'out':'in'}" data-id="${esc(id)}">${op?'יציאה מהמשמרת':'כניסה למשמרת'}</button></div>`;
+ const list=up.slice(0,5).map(([sid,s])=>`<div class="li"><div class="grow"><b>${esc(dayShort(s.date))}</b> ${T(s.start+'–'+s.end)} <span class="pill">${esc(s.role)}</span></div><span class="names">${roster(sid).filter(x=>x!==id).map(nameDot).join('')}</span></div>`).join('');
+ return `${installCard()}<h1 style="margin-bottom:16px">שלום, ${esc(String(e.name).split(' ')[0])}</h1><div class="g2">${card}<div><div class="kpis two">${kpi('שעות ב'+MON[n.getMonth()],H(m.min))}${kpi('משמרות החודש',m.ps.length)}${kpi('שכר משוער',m.hasPay?money(m.total):'—',m.hasPay?'ברוטו, כולל נסיעות':'יופיע אחרי שיוזן תעריף')}${kpi('טיפים החודש',money(m.tips))}</div>
+ <div class="card"><div class="hd"><h2>המשמרות הקרובות שלך</h2><span class="sp"></span><a href="#month" class="small">לכל החודש</a></div><div class="list">${list||'<p class="mute">אין משמרות קרובות.</p>'}</div></div></div></div>`}
+function vMonth(){const id=myId(),c=C();
+ return `<div class="hd"><h1>החודש קדימה</h1><span class="sp"></span><div class="seg">${[['all','הכול'],['mine','שלי'],['open','צריכים אנשים']].map(([k,l])=>`<button class="btn sm${fil===k?' on':''}" data-act="fil" data-f="${k}" aria-pressed="${fil===k}">${l}</button>`).join('')}</div></div>
+ <p class="mute" style="margin-top:-4px">35 הימים הקרובים. נרשמים למשמרת שיש בה מקום${c.lockH?`, ומבטלים עד ${c.lockH} שעות לפני שהיא מתחילה`:''}.</p><div class="card">${agenda(ymd(new Date(NOW())),35,{emp:id})}</div>`}
+function vMine(){const id=myId(),m=month(id,mY,mM);const reqs=Object.entries(S.reqs[id]||{}).filter(([,r])=>r).sort((a,b)=>b[1].at-a[1].at).slice(0,6);
+ return `<div class="hd"><h1>השעות שלי</h1><span class="sp"></span>${mnav()}</div>
+ <div class="kpis">${kpi('שעות',H(m.min),m.b+m.x?`מהן ${H(m.b+m.x)} שעות נוספות`:'')}${kpi('משמרות',m.ps.length)}${kpi('שכר משוער',m.hasPay?money(m.total):'—',m.hasPay?(m.monthly?'משכורת חודשית':`${rateTxt(m.rate)} לשעה${m.travel?', כולל נסיעות':''}`):'יופיע אחרי שיוזן תעריף')}${kpi('טיפים',money(m.tips))}</div>
+ <div class="card" style="margin-bottom:16px"><table class="stack"><thead><tr><th>תאריך</th><th>כניסה</th><th>יציאה</th><th class="n">שעות</th><th>הערה</th><th class="n">טיפים</th></tr></thead><tbody>${m.ps.slice().reverse().map(p=>{const k=calc(p),d=new Date(p.in);return `<tr><td>${DOW[d.getDay()]} ${d.getDate()}.${d.getMonth()+1}${k.sb?' <span class="pill warn">שבת</span>':''}</td><td>${T(hm(d))}</td><td>${p.out?T(hm(new Date(p.out))):'<span class="pill ok">במשמרת</span>'}</td><td class="n">${D(k.min)}</td><td>${esc(p.note||'')}</td><td class="n">${+p.tips?money(p.tips):''}</td></tr>`}).join('')||'<tr><td colspan="6" class="mute">אין דיווחים בחודש הזה</td></tr>'}</tbody></table></div>
+ <div class="g2"><div class="card"><h2>שכחת להחתים?</h2><p class="mute">שולחים בקשת תיקון, והמנהל מאשר.</p><form data-form="req" class="f2" style="align-items:end"><label>תאריך<input type="date" name="d" id="rq-d" value="${ymd(new Date(NOW()))}" required></label><label>משעה<input type="time" name="a" id="rq-a" required></label><label>עד שעה<input type="time" name="b" id="rq-b" required></label><label>מה קרה<input name="note" id="rq-n" maxlength="200" placeholder="שכחתי להחתים יציאה"></label><button class="btn y">שליחת בקשה</button></form>
+ ${reqs.length?`<div class="list" style="margin-top:12px">${reqs.map(([,r])=>`<div class="li"><div class="grow">${esc(dayShort(r.d))} ${T(r.a+'–'+r.b)} ${r.note?'· '+esc(r.note):''}</div><span class="pill ${r.st==='ok'?'ok':r.st==='no'?'bad':'warn'}">${r.st==='ok'?'אושר':r.st==='no'?'נדחה':'ממתין'}</span></div>`).join('')}</div>`:''}</div>
+ ${asEmp?'':`<form class="card stack-f" data-form="mypin"><h2>החלפת הקוד שלי</h2><div class="f2"><label>הקוד הנוכחי<input name="old" id="mp-o" type="password" inputmode="numeric" maxlength="4" dir="ltr" required></label><label>קוד חדש<input name="code" id="mp-n" type="password" inputmode="numeric" maxlength="4" dir="ltr" required></label></div><div><button class="btn">החלפה</button></div></form>`}</div>`}
+
+/* ---------- actions ---------- */
+function clockIn(id,btn){const t=NOW();let sid=null;
+ for(const[k,s]of Object.entries(S.shifts)){if(!s||!s.date)continue;const[a,b]=shRange(s);if(t>=a-90*6e4&&t<=b&&roster(k).includes(id)){sid=k;break}}
+ return call('clock',{action:'in',eid:isMgr()?id:undefined,sid},(S.staff[id]?S.staff[id].name+' · ':'')+'כניסה ב־'+hm(new Date(t)),btn)}
+function outModal(id,kioskPin){const op=kioskPin===undefined?openPunch(id):{in:S.open[id]};if(!op||!op.in)return;const e=S.staff[id]||{},n=new Date(NOW()),lv=ymd(n)+'T'+hm(n),k=kioskPin!==undefined;
+ openM(()=>`<h2>יציאה מהמשמרת</h2><p>${esc(e.name)} · נכנס/ה ${esc(dayShort(ymd(new Date(op.in))))} ב־${T(hm(new Date(op.in)))}</p><form data-form="out" data-id="${esc(id)}" data-lv="${lv}" data-k="${k?esc(kioskPin):''}" data-kiosk="${k?1:0}" class="stack-f">
+ ${k?'':`<label>שעת יציאה<input type="datetime-local" name="out" value="${lv}" required></label>`}
+ <label>טיפים (₪, לא חובה)<input type="number" name="tips" min="0" step="1" inputmode="numeric"></label>
+ <label>איך היה? מה חשוב לדעת (מלאי, תקלה, לקוח)<textarea name="note" maxlength="600"></textarea></label>
+ <button class="btn y big">החתמת יציאה</button></form>`)}
+function pinpad(title,ok){PIN={b:'',ok};openM(()=>`<h2 style="text-align:center">${esc(title)}</h2><div class="pins">${[0,1,2,3].map(i=>`<i class="${i<PIN.b.length?'on':''}"></i>`).join('')}</div><div class="pinpad">${['1','2','3','4','5','6','7','8','9','','0','⌫'].map(k=>k?`<button type="button" data-act="pk" data-k="${k}" aria-label="${k==='⌫'?'מחיקה':k}">${k}</button>`:'<span></span>').join('')}</div>`)}
+const A={
+ close:()=>closeM(),back:()=>closeM(),reload:()=>load(),
+ logout:(d,b)=>{if(armed(b))logout()},
+ mgrlogin:()=>{mgrLogin=!mgrLogin;render()},
+ install:async()=>{if(!installEv)return;installEv.prompt();try{await installEv.userChoice}catch(e){}installEv=null;render()},
+ noinstall:()=>{try{localStorage.setItem('sheeta.noinstall','1')}catch(e){}render()},
+ mprev:()=>{if(--mM<0){mM=11;mY--}render();load()},mnext:()=>{if(++mM>11){mM=0;mY++}render();load()},
+ fil:d=>{fil=d.f;render()},
+ asemp:d=>{asEmp=d.id;closeAll();location.hash='me';render()},
+ unas:()=>{asEmp=null;location.hash='team';render()},
+ newshift:d=>shiftModal(null,d.d),shift:d=>shiftModal(d.id),
+ delshift:(d,b)=>{if(armed(b))call('shiftdel',{sid:d.id},'המשמרת נמחקה',b).then(j=>{if(j)closeAll()})},
+ emp:d=>empModal(d.id||null),
+ padd:d=>punchModal(d.id,null),pedit:d=>punchModal(d.id,d.p),
+ pdel:(d,b)=>{if(armed(b))call('punchdel',{eid:d.id,pid:d.p},'הדיווח נמחק',b).then(j=>{if(j)closeM()})},
+ in:(d,b)=>clockIn(d.id,b),out:d=>outModal(d.id),
+ qin:(d,b)=>{const s=$('#qin');if(s&&s.value)clockIn(s.value,b)},
+ sign:(d,b)=>call('signup',{sid:d.id,on:true,eid:isMgr()?myId():undefined},'נרשמת למשמרת',b),
+ unsign:(d,b)=>call('signup',{sid:d.id,on:false,eid:isMgr()?myId():undefined},'הרישום בוטל',b),
+ rok:(d,b)=>call('decide',{eid:d.id,rid:d.r,ok:true},'התיקון נוסף לשעות',b),
+ rno:(d,b)=>call('decide',{eid:d.id,rid:d.r,ok:false},'הבקשה נדחתה',b),
+ lpin:(d,b)=>call('postpin',{id:d.id},'',b),
+ ldel:(d,b)=>{if(armed(b))call('postdel',{id:d.id},'ההודעה נמחקה',b)},
+ copy:()=>{const txt=hoursTSV(),manual=()=>openM(()=>`<h2>העתקה</h2><p class="mute">מסמנים הכול ומעתיקים, ואז מדביקים באקסל או בגיליון.</p><textarea readonly style="min-height:260px">${esc(txt)}</textarea>`);try{navigator.clipboard.writeText(txt).then(()=>toast('הטבלה הועתקה. אפשר להדביק באקסל'),manual)}catch(e){manual()}},
+ copymsg:()=>{const t=$('#msgtxt');if(!t)return;try{navigator.clipboard.writeText(t.value).then(()=>toast('ההודעה הועתקה'),()=>{t.select()})}catch(e){t.select()}},
+ kstart:async(d,b)=>{if(!armed(b))return;const j=await call('kioskstart',{},'',b);if(j&&j.token){setTok(j.token);asEmp=null;location.hash='';load();toast('המכשיר הזה הוא עכשיו שעון נוכחות')}},
+ krevoke:(d,b)=>{if(armed(b))call('kioskrevoke',{},'כל הטאבלטים נותקו',b)},
+ kexit:(d,b)=>{if(armed(b))logout()},
+ ktap:d=>{const id=d.id,go=pin=>{closeAll();if(S.open[id])outModal(id,pin||'');else call('kiosk',{eid:id,pin,action:'in'},(S.staff[id]?S.staff[id].name:'')+' · כניסה ב־'+hm(new Date(NOW())))};
+  if(S.pin[id])pinpad('הקוד של '+(S.staff[id]?S.staff[id].name:''),b=>{go(b);return true});else go('')},
+ pk:d=>{if(d.k==='⌫')PIN.b=PIN.b.slice(0,-1);else if(PIN.b.length<4)PIN.b+=d.k;if(PIN.b.length===4){const b=PIN.b;PIN.b='';PIN.ok(b);return}paintM()}
+};
+const F={
+ login:async(fd,f)=>{const b=f.querySelector('button');b.setAttribute('aria-busy','true');try{const j=await api('login',{phone:fd.get('phone'),code:fd.get('code')});setTok(j.token);mgrLogin=false;location.hash='';await load()}catch(e){toast(e.msg)}finally{b.removeAttribute('aria-busy')}},
+ setupfirst:async(fd,f)=>{if(fd.get('password')!==fd.get('password2'))return toast('הסיסמאות לא זהות');const b=f.querySelector('button');b.setAttribute('aria-busy','true');try{const j=await api('setup',{name:fd.get('name'),phone:fd.get('phone'),password:fd.get('password')});setTok(j.token);await load();toast('חשבון המנהל נוצר')}catch(e){toast(e.msg);if(e.status===409){screen='login';render()}}finally{b.removeAttribute('aria-busy')}},
+ shift:async(fd,f)=>{const sid=f.dataset.id,checked=fd.getAll('staff'),self=sid?roster(sid).filter(id=>selfSigned(sid,id)):[];
+  const body={sid:sid||undefined,date:fd.get('date'),start:fd.get('start'),end:fd.get('end'),role:fd.get('role'),need:fd.get('need'),note:fd.get('note'),staff:checked.filter(id=>!self.includes(id)),keepSelf:self.filter(id=>checked.includes(id)),rep:fd.get('rep')};
+  const j=await call('shift',body,sid?'המשמרת נשמרה':(+body.rep?`נוספו ${+body.rep+1} משמרות`:'המשמרת נוספה'),f.querySelector('button'));if(j)closeAll()},
+ emp:async(fd,f)=>{const pin=(fd.get('pin')||'').trim();if(pin&&!/^\d{4}$/.test(pin))return toast('הקוד צריך להיות 4 ספרות');
+  const body={eid:f.dataset.id||undefined,name:fd.get('name'),role:fd.get('role'),phone:fd.get('phone'),active:fd.get('active')!=='0',type:fd.get('type'),rate:fd.get('rate'),salary:fd.get('salary'),travel:fd.get('travel'),notes:fd.get('notes'),pin};
+  const low=body.type!=='monthly'&&+body.rate&&+body.rate<MINW;
+  const j=await call('staff',body,low?'נשמר. שימו לב: התעריף נמוך משכר המינימום, ₪35.40 לשעה':'נשמר',f.querySelector('button'));if(!j)return;
+  if(pin&&body.phone){S.staff[j.eid]=Object.assign({},S.staff[j.eid],{name:body.name,phone:body.phone});sendInfo(j.eid,pin)}else if(!f.dataset.id)closeAll()},
+ punch:async(fd,f)=>{const ds=fd.get('date'),a=atT(ds,fd.get('in'));let b=fd.get('out')?atT(ds,fd.get('out')):null;if(b!==null&&b<=a)b+=864e5;
+  const j=await call('punch',{eid:f.dataset.id,pid:f.dataset.p||undefined,in:a,out:b,note:fd.get('note'),tips:fd.get('tips')},'הדיווח נשמר',f.querySelector('button'));if(j)closeM()},
+ out:async(fd,f)=>{const id=f.dataset.id,v=fd.get('out');let out=null;if(v&&v!==f.dataset.lv){const[dd,tm]=v.split('T');out=atT(dd,tm)}
+  const body={action:'out',note:fd.get('note'),tips:fd.get('tips')};
+  let j;if(f.dataset.kiosk==='1')j=await call('kiosk',Object.assign(body,{eid:id,pin:f.dataset.k}),'',f.querySelector('button'));
+  else j=await call('clock',Object.assign(body,{eid:isMgr()?id:undefined,out}),'',f.querySelector('button'));
+  if(j){closeAll();toast((S.staff[id]?S.staff[id].name+' · ':'')+'יציאה ב־'+hm(new Date(j.out||NOW())))}},
+ req:async(fd,f)=>{const j=await call('request',{d:fd.get('d'),a:fd.get('a'),b:fd.get('b'),note:fd.get('note'),eid:isMgr()?myId():undefined},'הבקשה נשלחה למנהל',f.querySelector('button'));if(j){['rq-a','rq-b','rq-n'].forEach(i=>{const el=$('#'+i);if(el)el.value=''})}},
+ post:async(fd,f)=>{const t=(fd.get('t')||'').trim();if(!t)return;const j=await call('post',{t,cat:fd.get('cat')},'פורסם',f.querySelector('button'));if(j){const x=$('#ptxt');if(x)x.value=''}},
+ cfg:async(fd,f)=>{const roles=String(fd.get('roles')||'').split('\n').map(s=>s.trim()).filter(Boolean);
+  await call('cfg',{roles,day:fd.get('day'),night:fd.get('night'),brk:fd.get('brk'),lockH:fd.get('lockH'),sbOn:fd.get('sbOn')==='1',sbFrom:fd.get('sbFrom'),sbTo:fd.get('sbTo')},'ההגדרות נשמרו',f.querySelector('button'))},
+ password:async(fd,f)=>{try{const j=await api('password',{old:fd.get('old'),code:fd.get('code')});setTok(j.token);f.reset();toast('הסיסמה הוחלפה')}catch(e){toast(e.msg)}},
+ mypin:async(fd,f)=>{try{const j=await api('mypin',{old:fd.get('old'),code:fd.get('code')});setTok(j.token);f.reset();['mp-o','mp-n'].forEach(i=>{const el=$('#'+i);if(el)el.value=''});toast('הקוד הוחלף')}catch(e){toast(e.msg)}}
+};
+document.addEventListener('click',e=>{const b=e.target.closest('[data-act]');if(!b)return;const f=A[b.dataset.act];if(f){e.preventDefault();f(b.dataset,b)}});
+$('#modal').addEventListener('click',e=>{if(e.target===e.currentTarget)closeM()});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&M.length){closeM();return}if((e.key==='Enter'||e.key===' ')&&e.target.matches&&e.target.matches('[role=button][data-act]')){e.preventDefault();e.target.click()}});
+document.addEventListener('submit',e=>{const f=e.target.closest('form[data-form]');if(!f)return;e.preventDefault();const h=F[f.dataset.form];if(h)h(new FormData(f),f)});
+document.addEventListener('change',e=>{if(e.target.name==='type'){const f=e.target.closest('form');if(f)f.dataset.type=e.target.value}});
+addEventListener('hashchange',()=>{render();scrollTo(0,0)});
+addEventListener('beforeinstallprompt',e=>{e.preventDefault();installEv=e;render()});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')load()});
+addEventListener('online',()=>load());
+narrow.addEventListener('change',render);
+setInterval(()=>{document.querySelectorAll('[data-since]').forEach(el=>{el.textContent=D((NOW()-+el.dataset.since)/6e4)});const k=$('#kclock');if(k)k.textContent=hm(new Date(NOW()))},15000);
+setInterval(()=>{if(document.visibilityState==='visible'&&TOKEN&&!M.length)load()},60000);
+
+async function init(){
+ if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('/sw.js').catch(()=>{});
+ if(TOKEN){screen='boot';render();await load();if(!loaded&&TOKEN){screen='app';stale=true;render()}return}
+ try{const j=await api('status');screen=j.setup?'login':'setup'}catch(e){screen='login';toast(e.msg)}
+ render()}
+init();
+}
+</script>
+</body>
+</html>
