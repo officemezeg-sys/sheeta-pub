@@ -76,6 +76,8 @@ label>input,label>select,label>textarea{margin-top:4px}
 fieldset{border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin:0}
 legend{font-size:14px;color:var(--mute);padding:0 6px}
 .chk{display:flex;align-items:center;gap:10px;min-height:40px;color:var(--ink);font-size:15px}
+.chips{display:flex;flex-wrap:wrap;gap:0 20px}
+.tpl td{padding:6px 4px}.tpl input[type=time]{min-width:110px}.tpl select{min-width:110px}
 form[data-type=monthly] .hourly,form[data-type=hourly] .monthly{display:none}
 .pill{display:inline-flex;align-items:center;gap:6px;padding:2px 10px;border-radius:99px;background:var(--sand);font-size:13px;white-space:nowrap;color:var(--ink)}
 .pill.ok{background:color-mix(in srgb,var(--ok) 16%,transparent);color:var(--ok)}
@@ -217,6 +219,10 @@ const payOf=id=>S.pay[id]||null;
 const shRange=s=>{const a=atT(s.date,s.start);let b=atT(s.date,s.end);if(b<=a)b+=864e5;return[a,b]};
 const fc=(n,need)=>n>=need?'full':n>0?'part':'none';
 function roster(sid){const s=S.shifts[sid];if(!s)return[];const out=[];for(const id of[...(s.staff||[]),...Object.keys(s.self||{})])if(S.staff[id]&&!out.includes(id))out.push(id);return out}
+const allowedR=id=>{const e=S.staff[id]||{};return((e.roles&&e.roles.length)?e.roles:[e.role]).filter(Boolean)};
+const canTake=(id,s)=>{const a=allowedR(id);return !a.length||a.includes(s.role)};
+const openFor=id=>{const now=NOW();return Object.entries(S.shifts).filter(([sid,s])=>s&&s.date&&shRange(s)[0]>now&&roster(sid).length<(+s.need||1)&&!roster(sid).includes(id)&&canTake(id,s)).sort((a,b)=>shRange(a[1])[0]-shRange(b[1])[0])};
+let TPL=null;
 const selfSigned=(sid,id)=>!!(S.shifts[sid]&&S.shifts[sid].self&&S.shifts[sid].self[id]);
 const upcoming=id=>{const now=NOW();return Object.entries(S.shifts).filter(([sid,s])=>s&&s.date&&shRange(s)[1]>now&&roster(sid).includes(id)).sort((a,b)=>shRange(a[1])[0]-shRange(b[1])[0])};
 function buildIdx(){IDX={};for(const[sid,s]of Object.entries(S.shifts)){if(!s||!s.date)continue;(IDX[s.date]=IDX[s.date]||[]).push([sid,s])}for(const k in IDX)IDX[k].sort((a,b)=>String(a[1].start).localeCompare(String(b[1].start)))}
@@ -365,14 +371,14 @@ function vRoster(){
 function agenda(ds0,n,o){const d0=pday(ds0);let h='';
  for(let i=0;i<n;i++){const d=new Date(d0);d.setDate(d0.getDate()+i);const ds=ymd(d);let list=IDX[ds]||[];
   if(o.emp&&fil==='mine')list=list.filter(([sid])=>roster(sid).includes(o.emp));
-  if(o.emp&&fil==='open')list=list.filter(([sid,s])=>roster(sid).length<(+s.need||1));
+  if(o.emp&&fil==='open')list=list.filter(([sid,s])=>roster(sid).length<(+s.need||1)&&!roster(sid).includes(o.emp)&&canTake(o.emp,s));
   if(!list.length)continue;
   h+=`<div class="ag"><div class="agd"><b>${d.getDate()}</b><span>${DOW[d.getDay()]} · ${MON[d.getMonth()]}</span></div><div>${list.map(([sid,s])=>shRow(sid,s,o)).join('')}</div></div>`}
  return h||`<div class="empty">${o.emp?(fil==='all'?'עוד אין משמרות בטווח הזה':'אין משמרות שמתאימות לסינון'):'אין משמרות בחודש הזה. לחצו "+ משמרת" כדי להתחיל.'}</div>`}
 function shRow(sid,s,o){const r=roster(sid),need=+s.need||1,n=r.length,[a,b]=shRange(s),now=NOW();let act='';
  if(o.emp&&b>now){const me=r.includes(o.emp);
   if(me){const bySet=(s.staff||[]).includes(o.emp)&&!selfSigned(sid,o.emp),late=a-now<C().lockH*36e5;act='<span class="pill ok">את/ה במשמרת</span>'+(isMgr()||(!bySet&&!late)?`<button class="btn sm" data-act="unsign" data-id="${esc(sid)}">ביטול</button>`:`<span class="small mute">${bySet?'שובצת על ידי המנהל':'לביטול צריך לדבר עם המנהל'}</span>`)}
-  else if(n<need)act=`<button class="btn sm y" data-act="sign" data-id="${esc(sid)}">אני רוצה את המשמרת</button>`;
+  else if(n<need)act=canTake(o.emp,s)||isMgr()?`<button class="btn sm y" data-act="sign" data-id="${esc(sid)}">אני רוצה את המשמרת</button>`:'<span class="small mute">לא בתפקיד שלך</span>';
   else act='<span class="small mute">מלאה</span>'}
  const attrs=o.mgr?` click" data-act="shift" data-id="${esc(sid)}" role="button" tabindex="0`:'';
  return `<div class="sh ${fc(n,need)}${attrs}"><span class="t"><b>${esc(s.start)}–${esc(s.end)}</b></span><span class="pill">${esc(s.role)}</span><span class="pill ${n>=need?'ok':'bad'}">${n}/${need}</span><span class="names">${r.map(nameDot).join('')||'<span class="mute small">עוד אין אף אחד</span>'}</span>${s.note?`<span class="small mute">${esc(s.note)}</span>`:''}<span class="sp"></span>${act}</div>`}
@@ -403,6 +409,7 @@ function empModal(id){openM(()=>{const c=C(),e=id?S.staff[id]:null;if(id&&!e)ret
  <div class="f2"><label>שם<input name="name" value="${esc(E.name)}" required maxlength="60"></label><label>תפקיד עיקרי<select name="role">${roles.map(x=>`<option${x===E.role?' selected':''}>${esc(x)}</option>`).join('')}</select></label><label>טלפון, לכניסה לאפליקציה<input name="phone" type="tel" inputmode="tel" dir="ltr" value="${esc(E.phone||'')}"></label></div>
  <div class="f2"><label>קוד כניסה, 4 ספרות<input name="pin" inputmode="numeric" maxlength="4" autocomplete="off" dir="ltr" placeholder="${hp?'מוגדר. כותבים קוד חדש כדי להחליף':'למשל 4821'}"></label><label>מצב<select name="active"><option value="1"${E.active!==false?' selected':''}>פעיל</option><option value="0"${E.active===false?' selected':''}>לא פעיל, לא יכול להיכנס</option></select></label></div>
  <div class="f2"><label>סוג שכר<select name="type"><option value="hourly"${P.type!=='monthly'?' selected':''}>לפי שעה</option><option value="monthly"${P.type==='monthly'?' selected':''}>משכורת חודשית</option></select></label><label class="hourly">תעריף לשעה (₪)<input name="rate" type="number" step="0.01" min="0" inputmode="decimal" value="${P.rate||''}"></label><label class="monthly">משכורת חודשית (₪)<input name="salary" type="number" step="1" min="0" value="${P.salary||''}"></label><label>נסיעות ליום עבודה (₪)<input name="travel" type="number" step="0.1" min="0" value="${P.travel||''}"></label></div>
+ <fieldset><legend>יכול/ה להירשם למשמרות של</legend><div class="chips">${roles.map(r=>`<label class="chk"><input type="checkbox" name="roles" value="${esc(r)}"${((E.roles&&E.roles.length)?E.roles:[E.role]).includes(r)?' checked':''}>${esc(r)}</label>`).join('')}</div></fieldset>
  <label>הערות פרטיות, רק אתה רואה<textarea name="notes" maxlength="2000">${esc(P.notes||'')}</textarea></label>
  <div class="hd"><button class="btn y">שמירה</button>${id?`<button type="button" class="btn" data-act="asemp" data-id="${esc(id)}">לראות את האפליקציה כמו העובד</button>`:''}</div></form>`;
  if(id){const m=month(id,mY,mM);
@@ -441,8 +448,14 @@ function vBoard(){const mgr=isMgr()&&!asEmp,me=ME&&ME.eid;const L=Object.entries
  return `<div class="hd"><h1>לוח הודעות</h1></div><div class="g2"><form class="card stack-f" data-form="post"><h2>הודעה חדשה</h2><label>נושא<select name="cat" id="pcat">${CATS.map(c=>`<option>${c}</option>`).join('')}</select></label><label>מה קורה?<textarea name="t" id="ptxt" maxlength="1000" required placeholder="מה חסר במלאי, תקלה, לקוח שחשוב לזכור, מישהו מחפש החלפה"></textarea></label><div><button class="btn y">פרסום</button></div></form>
  <div class="card">${L.length?`<div class="list">${L.map(([id,p])=>`<div class="li"><i class="dot" style="background:${p.eid?colorOf(p.eid):'var(--y)'}"></i><div class="grow"><div><b>${esc(who(p))}</b>${p.mgr?' <span class="pill">מנהל</span>':''} <span class="pill">${esc(p.cat||'כללי')}</span>${p.pin?' <span class="pill warn">נעוץ</span>':''} <span class="small mute">${ago(p.at)}</span></div><div class="txt">${esc(p.t)}</div></div>${mgr?`<button class="btn sm" data-act="lpin" data-id="${esc(id)}">${p.pin?'ביטול נעיצה':'נעיצה'}</button>`:''}${mgr||(me&&p.eid===me)?`<button class="btn sm danger" data-act="ldel" data-id="${esc(id)}">מחיקה</button>`:''}</div>`).join('')}</div>`:'<div class="empty">עוד אין הודעות. כאן כותבים מה חסר במלאי, תקלות, ועדכונים למשמרת הבאה.</div>'}</div></div>`}
 
+function readTpl(f){return[...f.querySelectorAll('tr.tr')].map(r=>{const v=k=>r.querySelector('[data-k='+k+']').value;return{id:r.dataset.id||'',dow:+v('dow'),start:v('start'),end:v('end'),role:v('role'),need:+v('need')||1}})}
+function vTpl(){const rows=TPL||(S.tpl||[]).map(t=>Object.assign({},t)),roles=C().roles;
+ return `<form class="card stack-f" data-form="tpl" style="margin-bottom:16px"><div class="hd" style="margin:0"><h2>המשמרות הקבועות בכל שבוע</h2><span class="sp"></span><span class="small mute">נפתחות להרשמה 5 שבועות קדימה, ומתעדכנות כל יום</span></div>
+ ${rows.length?`<div class="scroll"><table class="tpl"><thead><tr><th>יום</th><th>התחלה</th><th>סיום</th><th>תפקיד</th><th>כמה אנשים</th><th></th></tr></thead><tbody>${rows.map((t,i)=>`<tr class="tr" data-id="${esc(t.id||'')}"><td><select name="t${i}d" data-k="dow" aria-label="יום">${DOWL.map((d,j)=>`<option value="${j}"${+t.dow===j?' selected':''}>${d}</option>`).join('')}</select></td><td><input type="time" name="t${i}s" data-k="start" value="${esc(t.start)}" required aria-label="התחלה"></td><td><input type="time" name="t${i}e" data-k="end" value="${esc(t.end)}" required aria-label="סיום"></td><td><select name="t${i}r" data-k="role" aria-label="תפקיד">${[...new Set([...roles,t.role].filter(Boolean))].map(r=>`<option${r===t.role?' selected':''}>${esc(r)}</option>`).join('')}</select></td><td><input type="number" min="1" max="30" name="t${i}n" data-k="need" value="${+t.need||1}" style="width:80px" aria-label="כמה אנשים"></td><td><button type="button" class="btn sm danger" data-act="tpldel" data-i="${i}">הסרה</button></td></tr>`).join('')}</tbody></table></div>`:'<p class="mute" style="margin:0">אין משמרות קבועות. משמרות יתווספו רק ידנית בסידור.</p>'}
+ <div class="hd" style="margin:0"><button type="button" class="btn sm" data-act="tpladd">+ משמרת קבועה</button><span class="sp"></span><button class="btn y">שמירה ועדכון הסידור</button></div>
+ <p class="small mute" style="margin:0">השמירה מחליפה את המשמרות העתידיות מהתבנית שעוד אין בהן אף אחד. משמרת שמישהו כבר נרשם אליה נשארת כמו שהיא. אחרי שמירה כדאי לבדוק בסידור ימים סגורים, כמו חגים, ולמחוק את המשמרות שלהם.</p></form>`}
 function vSetup(){const c=C();
- return `<div class="hd"><h1>הגדרות</h1></div><div class="g2"><form class="card stack-f" data-form="cfg">
+ return `<div class="hd"><h1>הגדרות</h1></div>${vTpl()}<div class="g2"><form class="card stack-f" data-form="cfg">
  <h2>חישוב שכר</h2>
  <div class="f2"><label>יום עבודה רגיל (שעות)<input type="number" step="0.1" name="day" value="${c.day}"></label><label>משמרת לילה (שעות)<input type="number" step="0.1" name="night" value="${c.night}"></label><label>הפסקה לא משולמת במשמרת מעל 6 שעות (דקות)<input type="number" name="brk" min="0" value="${c.brk}"></label></div>
  <p class="small mute">ברירת המחדל לפי חוק שעות עבודה ומנוחה בשבוע של 5 ימים: 8.6 שעות ביום ו־7 שעות במשמרת לילה. אחריהן שעתיים ב־125% ומשם 150%.</p>
@@ -473,9 +486,10 @@ function vMe(){const id=myId(),e=S.staff[id],op=openPunch(id),now=NOW(),n=new Da
  <button class="stamp${op?' out':''}" data-act="${op?'out':'in'}" data-id="${esc(id)}">${op?'יציאה מהמשמרת':'כניסה למשמרת'}</button></div>`;
  const list=up.slice(0,5).map(([sid,s])=>`<div class="li"><div class="grow"><b>${esc(dayShort(s.date))}</b> ${T(s.start+'–'+s.end)} <span class="pill">${esc(s.role)}</span></div><span class="names">${roster(sid).filter(x=>x!==id).map(nameDot).join('')}</span></div>`).join('');
  return `${installCard()}<h1 style="margin-bottom:16px">שלום, ${esc(String(e.name).split(' ')[0])}</h1><div class="g2">${card}<div><div class="kpis two">${kpi('שעות ב'+MON[n.getMonth()],H(m.min))}${kpi('משמרות החודש',m.ps.length)}${kpi('שכר משוער',m.hasPay?money(m.total):'—',m.hasPay?'ברוטו, כולל נסיעות':'יופיע אחרי שיוזן תעריף')}${kpi('טיפים החודש',money(m.tips))}</div>
- <div class="card"><div class="hd"><h2>המשמרות הקרובות שלך</h2><span class="sp"></span><a href="#month" class="small">לכל החודש</a></div><div class="list">${list||'<p class="mute">אין משמרות קרובות.</p>'}</div></div></div></div>`}
+ <div class="card" style="margin-bottom:16px"><div class="hd"><h2>המשמרות הקרובות שלך</h2><span class="sp"></span><a href="#month" class="small">לכל החודש</a></div><div class="list">${list||'<p class="mute">אין משמרות קרובות.</p>'}</div></div>
+ <div class="card"><div class="hd"><h2>פתוחות בשבילך</h2><span class="sp"></span><span class="small mute">${esc(allowedR(id).join(', '))}</span></div><div class="list">${openFor(id).slice(0,5).map(([sid,s])=>`<div class="li"><div class="grow"><b>${esc(dayShort(s.date))}</b> ${T(s.start+'–'+s.end)} <span class="pill">${esc(s.role)}</span></div><button class="btn sm y" data-act="sign" data-id="${esc(sid)}">אני רוצה</button></div>`).join('')||'<p class="mute">כרגע אין משמרות פתוחות בתפקיד שלך.</p>'}</div></div></div></div>`}
 function vMonth(){const id=myId(),c=C();
- return `<div class="hd"><h1>החודש קדימה</h1><span class="sp"></span><div class="seg">${[['all','הכול'],['mine','שלי'],['open','צריכים אנשים']].map(([k,l])=>`<button class="btn sm${fil===k?' on':''}" data-act="fil" data-f="${k}" aria-pressed="${fil===k}">${l}</button>`).join('')}</div></div>
+ return `<div class="hd"><h1>החודש קדימה</h1><span class="sp"></span><div class="seg">${[['all','הכול'],['mine','שלי'],['open','פתוחות בשבילי']].map(([k,l])=>`<button class="btn sm${fil===k?' on':''}" data-act="fil" data-f="${k}" aria-pressed="${fil===k}">${l}</button>`).join('')}</div></div>
  <p class="mute" style="margin-top:-4px">35 הימים הקרובים. נרשמים למשמרת שיש בה מקום${c.lockH?`, ומבטלים עד ${c.lockH} שעות לפני שהיא מתחילה`:''}.</p><div class="card">${agenda(ymd(new Date(NOW())),35,{emp:id})}</div>`}
 function vMine(){const id=myId(),m=month(id,mY,mM);const reqs=Object.entries(S.reqs[id]||{}).filter(([,r])=>r).sort((a,b)=>b[1].at-a[1].at).slice(0,6);
  return `<div class="hd"><h1>השעות שלי</h1><span class="sp"></span>${mnav()}</div>
@@ -526,6 +540,8 @@ const A={
  kexit:(d,b)=>{if(armed(b))logout()},
  ktap:d=>{const id=d.id,go=pin=>{closeAll();if(S.open[id])outModal(id,pin||'');else call('kiosk',{eid:id,pin,action:'in'},(S.staff[id]?S.staff[id].name:'')+' · כניסה ב־'+hm(new Date(NOW())))};
   if(S.pin[id])pinpad('הקוד של '+(S.staff[id]?S.staff[id].name:''),b=>{go(b);return true});else go('')},
+ tpladd:()=>{const f=$('form[data-form=tpl]');if(!f)return;TPL=readTpl(f);const l=TPL[TPL.length-1]||{dow:4,start:'19:00',end:'01:00'};TPL.push({id:'',dow:l.dow,start:l.start,end:l.end,role:C().roles[0],need:1});lastV='';render()},
+ tpldel:d=>{const f=$('form[data-form=tpl]');if(!f)return;TPL=readTpl(f);TPL.splice(+d.i,1);lastV='';render()},
  pk:d=>{if(d.k==='⌫')PIN.b=PIN.b.slice(0,-1);else if(PIN.b.length<4)PIN.b+=d.k;if(PIN.b.length===4){const b=PIN.b;PIN.b='';PIN.ok(b);return}paintM()}
 };
 const F={
@@ -535,7 +551,7 @@ const F={
   const body={sid:sid||undefined,date:fd.get('date'),start:fd.get('start'),end:fd.get('end'),role:fd.get('role'),need:fd.get('need'),note:fd.get('note'),staff:checked.filter(id=>!self.includes(id)),keepSelf:self.filter(id=>checked.includes(id)),rep:fd.get('rep')};
   const j=await call('shift',body,sid?'המשמרת נשמרה':(+body.rep?`נוספו ${+body.rep+1} משמרות`:'המשמרת נוספה'),f.querySelector('button'));if(j)closeAll()},
  emp:async(fd,f)=>{const pin=(fd.get('pin')||'').trim();if(pin&&!/^\d{4}$/.test(pin))return toast('הקוד צריך להיות 4 ספרות');
-  const body={eid:f.dataset.id||undefined,name:fd.get('name'),role:fd.get('role'),phone:fd.get('phone'),active:fd.get('active')!=='0',type:fd.get('type'),rate:fd.get('rate'),salary:fd.get('salary'),travel:fd.get('travel'),notes:fd.get('notes'),pin};
+  const body={eid:f.dataset.id||undefined,name:fd.get('name'),role:fd.get('role'),roles:fd.getAll('roles'),phone:fd.get('phone'),active:fd.get('active')!=='0',type:fd.get('type'),rate:fd.get('rate'),salary:fd.get('salary'),travel:fd.get('travel'),notes:fd.get('notes'),pin};
   const low=body.type!=='monthly'&&+body.rate&&+body.rate<MINW;
   const j=await call('staff',body,low?'נשמר. שימו לב: התעריף נמוך משכר המינימום, ₪35.40 לשעה':'נשמר',f.querySelector('button'));if(!j)return;
   if(pin&&body.phone){S.staff[j.eid]=Object.assign({},S.staff[j.eid],{name:body.name,phone:body.phone});sendInfo(j.eid,pin)}else if(!f.dataset.id)closeAll()},
@@ -550,6 +566,7 @@ const F={
  post:async(fd,f)=>{const t=(fd.get('t')||'').trim();if(!t)return;const j=await call('post',{t,cat:fd.get('cat')},'פורסם',f.querySelector('button'));if(j){const x=$('#ptxt');if(x)x.value=''}},
  cfg:async(fd,f)=>{const roles=String(fd.get('roles')||'').split('\n').map(s=>s.trim()).filter(Boolean);
   await call('cfg',{roles,day:fd.get('day'),night:fd.get('night'),brk:fd.get('brk'),lockH:fd.get('lockH'),sbOn:fd.get('sbOn')==='1',sbFrom:fd.get('sbFrom'),sbTo:fd.get('sbTo')},'ההגדרות נשמרו',f.querySelector('button'))},
+ tpl:async(fd,f)=>{const j=await call('tpl',{tpl:readTpl(f)},'המשמרות הקבועות נשמרו והסידור עודכן',f.querySelector('button.y'));if(j){TPL=null;lastV=''}},
  password:async(fd,f)=>{try{const j=await api('password',{old:fd.get('old'),code:fd.get('code')});setTok(j.token);f.reset();toast('הסיסמה הוחלפה')}catch(e){toast(e.msg)}},
  mypin:async(fd,f)=>{try{const j=await api('mypin',{old:fd.get('old'),code:fd.get('code')});setTok(j.token);f.reset();['mp-o','mp-n'].forEach(i=>{const el=$('#'+i);if(el)el.value=''});toast('הקוד הוחלף')}catch(e){toast(e.msg)}}
 };

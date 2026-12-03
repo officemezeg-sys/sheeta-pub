@@ -135,6 +135,7 @@ async function setup(b) {
 
 /* ---------- read everything a role may see ---------- */
 async function state(sess, url) {
+  try { await roll() } catch (e) { console.error('roll', e) }
   const now = Date.now(), cur = monthOf(now), prev = ymAdd(cur, -1)
   let m = url.searchParams.get('m'); if (!ymOK(m)) m = cur
   const shM = [...new Set([prev, cur, ymAdd(cur, 1), ymAdd(cur, 2), m])]
@@ -146,7 +147,7 @@ async function state(sess, url) {
   const shifts = {}; docs.slice(fixed.length, fixed.length + shM.length).forEach(d => Object.assign(shifts, d || {}))
   const time = {}
   for (const d of docs.slice(fixed.length + shM.length)) for (const [eid, ps] of Object.entries(d || {})) time[eid] = Object.assign(time[eid] || {}, ps)
-  const pub = {}; for (const [id, e] of Object.entries(staff)) pub[id] = { name: e.name, role: e.role, active: e.active !== false }
+  const pub = {}; for (const [id, e] of Object.entries(staff)) pub[id] = { name: e.name, role: e.role, roles: e.roles || [], active: e.active !== false }
   const me = { r: sess.r, eid: sess.eid || null, name: sess.name }
   if (sess.r === 'kiosk') {
     const open = {}, pin = {}
@@ -158,7 +159,7 @@ async function state(sess, url) {
   const log = Object.assign({}, logP, logC)
   if (sess.r === 'mgr') {
     const hasPin = {}; for (const id of Object.keys(staff)) hasPin[id] = !!auth[id]
-    return { me, cfg, staff, shifts, time, reqs, pay, log, hasPin, mgrName: mgr.name, now }
+    return { me, cfg, tpl: tplOf(cfg), staff, shifts, time, reqs, pay, log, hasPin, mgrName: mgr.name, now }
   }
   const myPay = pay[sess.eid] ? { type: pay[sess.eid].type, rate: pay[sess.eid].rate, salary: pay[sess.eid].salary, travel: pay[sess.eid].travel } : null
   return {
@@ -194,6 +195,7 @@ async function doClock(eid, action, o, src) {
     await mutate('time/' + openPid.slice(0, 7), d => {
       const p = d[eid] && d[eid][openPid]
       if (!p || p.out) bad('אין משמרת פתוחה', 409)
+      if (out <= p.in && (o.out == null || o.out === '')) out = p.in + 1000
       if (out <= p.in) bad('שעת היציאה לפני שעת הכניסה')
       if (out > now + 5 * 6e4) bad('אי אפשר להחתים יציאה בעתיד')
       p.out = out; p.note = clean(o.note, 600); p.tips = Math.max(0, Math.round(+o.tips || 0))
@@ -215,6 +217,59 @@ async function kioskPunch(sess, b) {
   return doClock(eid, b.action, b, 'kiosk')
 }
 
+/* ---------- weekly template: fixed shifts open for sign-up five weeks ahead ---------- */
+const HORIZON = 35
+const DEFAULT_TPL = [
+  { id: 'thu-bar', dow: 4, start: '19:00', end: '01:00', role: 'בר', need: 1 },
+  { id: 'thu-kitchen', dow: 4, start: '19:00', end: '01:00', role: 'מטבח', need: 1 },
+  { id: 'thu-lead', dow: 4, start: '19:00', end: '01:00', role: 'אחראי משמרת', need: 1 },
+  { id: 'fri-bar', dow: 5, start: '11:30', end: '15:30', role: 'בר', need: 1 },
+  { id: 'fri-kitchen', dow: 5, start: '11:30', end: '15:30', role: 'מטבח', need: 1 },
+  { id: 'fri-lead', dow: 5, start: '11:30', end: '15:30', role: 'אחראי משמרת', need: 1 },
+]
+const tplOf = cfg => (cfg && Array.isArray(cfg.tpl) ? cfg.tpl : DEFAULT_TPL)
+const todayIL = () => { const p = parts(Date.now()); return p.year + '-' + p.month + '-' + p.day }
+const dowOf = ds => { const [y, m, d] = ds.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d)).getUTCDay() }
+// Creates the template's shifts up to HORIZON days ahead. Normally runs once a day and only for new dates,
+// so a shift the manager deleted (a holiday, say) does not come back. force fills every missing one;
+// clean first removes future template shifts that nobody has taken, so a changed template replaces them.
+async function roll(force = false, clean = false) {
+  const today = todayIL(), meta = (await read('sys/roll')) || {}
+  if (!force && meta.day === today) return
+  const tpl = tplOf(await read('cfg')), end = addDays(today, HORIZON), upto = meta.upto || ''
+  const byMonth = {}
+  for (let ds = today; ds <= end; ds = addDays(ds, 1)) (byMonth[ds.slice(0, 7)] = byMonth[ds.slice(0, 7)] || []).push(ds)
+  for (const [ym, dates] of Object.entries(byMonth)) {
+    await mutate('shifts/' + ym, d => {
+      let changed = false
+      if (clean) for (const [sid, s] of Object.entries(d)) {
+        if (s && s.tk && s.date > today && !(s.staff || []).length && !Object.keys(s.self || {}).length) { delete d[sid]; changed = true }
+      }
+      for (const ds of dates) {
+        if (!force && !clean && ds <= upto) continue
+        const w = dowOf(ds)
+        for (const t of tpl) {
+          if (t.dow !== w) continue
+          if (Object.values(d).some(s => s && s.tk === t.id && s.date === ds)) continue
+          d[ym + '.' + rid()] = { date: ds, start: t.start, end: t.end, role: t.role, need: t.need || 1, note: '', staff: [], self: {}, tk: t.id }
+          changed = true
+        }
+      }
+      return changed ? d : undefined
+    })
+  }
+  await store().setJSON('sys/roll', { day: today, upto: end > upto ? end : upto })
+}
+async function saveTpl(sess, b) {
+  const list = (Array.isArray(b.tpl) ? b.tpl : []).slice(0, 40).map(t => ({
+    id: clean(t.id, 20) || rid(), dow: Math.max(0, Math.min(6, Math.round(+t.dow))), start: tOK(t.start) ? t.start : '', end: tOK(t.end) ? t.end : '',
+    role: clean(t.role, 40), need: Math.max(1, Math.min(30, Math.round(+t.need || 1))),
+  }))
+  if (list.some(t => !t.start || !t.end || !t.role)) bad('בכל שורה צריך יום, שעות ותפקיד')
+  await mutate('cfg', d => ({ ...d, tpl: list }))
+  await roll(true, true)
+}
+
 /* ---------- shifts ---------- */
 async function signup(sess, b) {
   const sid = clean(b.sid, 40), ym = sid.slice(0, 7), on = !!b.on, isMgr = sess.r === 'mgr'
@@ -232,6 +287,8 @@ async function signup(sess, b) {
       return d
     }
     if (e < now) bad('המשמרת כבר נגמרה')
+    const me = staff[eid], allowed = ((me.roles && me.roles.length) ? me.roles : [me.role]).filter(Boolean)
+    if (on && allowed.length && !allowed.includes(s.role)) bad('המשמרת הזו מיועדת ל' + s.role + '. אפשר לבקש מהמנהל להוסיף לך את התפקיד', 403)
     if (on) {
       if (s.staff.includes(eid) || s.self[eid]) return undefined
       const n = new Set([...s.staff, ...Object.keys(s.self)].filter(x => staff[x])).size
@@ -288,7 +345,8 @@ async function saveStaff(sess, b) {
   const mgr = await read('sys/manager')
   await mutate('staff', d => {
     if (phone) for (const [id, e] of Object.entries(d)) if (id !== eid && e.phone === phone) bad('מספר הטלפון הזה כבר שייך ל' + e.name, 409)
-    d[eid] = { name, role: clean(b.role, 40), phone, active: b.active !== false && b.active !== '0' }
+    const roles = [...new Set((Array.isArray(b.roles) ? b.roles : []).map(r => clean(r, 40)).filter(Boolean))].slice(0, 12)
+    d[eid] = { name, role: clean(b.role, 40), roles, phone, active: b.active !== false && b.active !== '0' }
     return d
   })
   await mutate('pay', d => {
@@ -395,10 +453,10 @@ async function saveCfg(sess, b) {
   const n = (v, d, lo, hi) => { v = parseFloat(v); return isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d }
   const roles = [...new Set((Array.isArray(b.roles) ? b.roles : []).map(r => clean(r, 40)).filter(Boolean))].slice(0, 30)
   if (!roles.length) bad('צריך לפחות תפקיד אחד')
-  await store().setJSON('cfg', {
-    roles, day: n(b.day, 8.6, 4, 12), night: n(b.night, 7, 4, 12), brk: n(b.brk, 0, 0, 90), lockH: n(b.lockH, 24, 0, 168),
+  await mutate('cfg', d => ({
+    ...d, roles, day: n(b.day, 8.6, 4, 12), night: n(b.night, 7, 4, 12), brk: n(b.brk, 0, 0, 90), lockH: n(b.lockH, 24, 0, 168),
     sbOn: !!b.sbOn, sbFrom: tOK(b.sbFrom) ? b.sbFrom : '17:00', sbTo: tOK(b.sbTo) ? b.sbTo : '19:00',
-  })
+  }))
 }
 async function kioskStart() { const m = await read('sys/manager'); return { token: await sign({ r: 'kiosk', v: m.kv || 1, x: Date.now() + 400 * 864e5 }) } }
 async function kioskRevoke() { await mutate('sys/manager', m => ({ ...m, kv: (m.kv || 1) + 1 })) }
@@ -422,6 +480,8 @@ const ROUTES = {
   kioskstart: { roles: ['mgr'], fn: kioskStart },
   kioskrevoke: { roles: ['mgr'], fn: kioskRevoke },
   password: { roles: ['mgr'], fn: password },
+  tpl: { roles: ['mgr'], fn: saveTpl },
+  roll: { roles: ['mgr'], fn: () => roll(true, false) },
 }
 
 export default async (req) => {
