@@ -8,7 +8,9 @@ import crypto from 'node:crypto'
 const TZ = 'Asia/Jerusalem'
 let _store = null
 export function useStore(s) { _store = s } // for local tests
-const store = () => _store || (_store = getStore({ name: 'sheeta-pub', consistency: 'strong' }))
+// Netlify gives each invocation its own short-lived Blobs token, so never keep a store from an earlier request.
+let _reqStore = null
+const store = () => _store || _reqStore || (_reqStore = getStore({ name: 'sheeta-pub', consistency: 'strong' }))
 let _wp = null
 const wp = async () => _wp || (_wp = (await import('web-push')).default)
 let _send = async (sub, body, opts) => (await wp()).sendNotification(sub, body, opts)
@@ -26,7 +28,7 @@ const json = (data, status = 200) => new Response(JSON.stringify(data), {
 async function retry(fn) {
   for (let i = 0; ; i++) {
     try { return await fn() } catch (e) {
-      if (e instanceof HttpError || i >= 2) throw e
+      if (e instanceof HttpError || i >= 2 || (e && e.status === 401)) throw e
       console.error('blobs retry', i + 1, e && e.message)
       await new Promise(r => setTimeout(r, 150 * (i + 1) + Math.random() * 150))
     }
@@ -554,6 +556,7 @@ const ROUTES = {
 }
 
 export default async (req, context) => {
+  _reqStore = null
   try {
     const url = new URL(req.url), path = url.pathname.replace(/^\/api\/?/, '').replace(/\/$/, '')
     const body = async () => { try { const t = await req.text(); if (t.length > 20000) bad('הבקשה גדולה מדי', 413); return t ? JSON.parse(t) : {} } catch (e) { if (e instanceof HttpError) throw e; return {} } }
