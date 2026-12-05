@@ -603,7 +603,7 @@ function payCalc(p, c, now) {
   for (let i = 0; i < work; i++) { let m = i < thr ? 1 : i < thr + 120 ? 1.25 : 1.5; if (sb[i]) m += 0.5; w += m }
   return { min: work, w }
 }
-async function payByRole(role, from, to) {
+export async function payByRole(role, from, to) {
   const now = Date.now(), cur = monthOf(now)
   if (!ymOK(to) || to > cur) to = cur
   if (!ymOK(from)) from = ymAdd(to, -2)

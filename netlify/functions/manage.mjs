@@ -1,0 +1,421 @@
+// Sheeta management: customers, suppliers, products and ready stock, customer orders, and the money (from Morning).
+// One Netlify function serves every /manage/api/* route. Its data lives in its own Blobs store, apart from the pub app.
+// Users: the owner (Ben) and partners (Ido), each signs in with a phone number and a password.
+import { getStore } from '@netlify/blobs'
+import crypto from 'node:crypto'
+import { payByRole, useStore as usePubStore } from './api.mjs'
+
+const TZ = 'Asia/Jerusalem'
+const MORNING = 'https://api.greeninvoice.co.il/api/v1'
+const START = '2026-10-18' // the first day of the Morning account; nothing before it counts
+let _store = null
+export function useStore(s) { _store = s } // for local tests
+let _req = null
+const store = () => _store || _req || (_req = getStore({ name: 'sheeta-manage', consistency: 'strong' }))
+let _fetch = (...a) => fetch(...a)
+export function useFetch(fn) { _fetch = fn } // for local tests
+
+class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status } }
+const bad = (msg, status = 400) => { throw new HttpError(status, msg) }
+const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } })
+const clean = (s, n) => String(s ?? '').trim().slice(0, n)
+const rid = () => crypto.randomBytes(5).toString('hex')
+const num = (v, lo = -1e9, hi = 1e9) => { v = parseFloat(v); return isFinite(v) ? Math.min(hi, Math.max(lo, v)) : 0 }
+const r2 = v => Math.round(v * 100) / 100
+const dOK = s => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ''))
+const ymOK = s => /^\d{4}-\d{2}$/.test(String(s || ''))
+const fmt = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' })
+const todayIL = () => fmt.format(new Date())
+
+/* ---------- storage ---------- */
+async function retry(fn) {
+  for (let i = 0; ; i++) {
+    try { return await fn() } catch (e) {
+      if (e instanceof HttpError || i >= 2 || (e && e.status === 401)) throw e
+      await new Promise(r => setTimeout(r, 150 * (i + 1) + Math.random() * 150))
+    }
+  }
+}
+async function read(key) { const r = await retry(() => store().getWithMetadata(key, { type: 'json' })); return r ? r.data : null }
+async function mutate(key, fn) {
+  for (let i = 0; i < 8; i++) {
+    const cur = await retry(() => store().getWithMetadata(key, { type: 'json' }))
+    const base = cur && cur.data ? cur.data : {}
+    const next = await fn(structuredClone(base))
+    if (next === undefined) return base
+    const res = await retry(() => store().setJSON(key, next, cur ? { onlyIfMatch: cur.etag } : { onlyIfNew: true }))
+    if (res.modified) return next
+    await new Promise(r => setTimeout(r, 40 + Math.random() * 160))
+  }
+  bad('המערכת עמוסה כרגע, נסו שוב', 503)
+}
+
+/* ---------- sign-in ---------- */
+const hash = (pw, salt) => crypto.pbkdf2Sync(String(pw), salt, 120000, 32, 'sha256').toString('hex')
+const normPhone = p => { let d = String(p || '').replace(/\D/g, ''); if (d.startsWith('972')) d = '0' + d.slice(3); return d }
+const b64 = b => Buffer.from(b).toString('base64url')
+async function secret() {
+  const s = await read('sys/secret'); if (s && s.k) return s.k
+  const k = crypto.randomBytes(32).toString('hex')
+  const res = await store().setJSON('sys/secret', { k }, { onlyIfNew: true })
+  return res.modified ? k : (await read('sys/secret')).k
+}
+async function sign(p) { const body = b64(JSON.stringify(p)); return body + '.' + b64(crypto.createHmac('sha256', await secret()).update(body).digest()) }
+async function verify(tok) {
+  const [body, sig] = String(tok || '').split('.'); if (!body || !sig) return null
+  const want = b64(crypto.createHmac('sha256', await secret()).update(body).digest())
+  if (sig.length !== want.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(want))) return null
+  try { const p = JSON.parse(Buffer.from(body, 'base64url').toString()); return p.x > Date.now() ? p : null } catch { return null }
+}
+async function session(req) {
+  const p = await verify((req.headers.get('authorization') || '').replace(/^Bearer /, ''))
+  if (!p) return null
+  const users = (await read('users')) || {}, u = users[p.u]
+  if (!u || u.active === false || (u.v || 1) !== p.v) return null
+  return { uid: p.u, name: u.name, role: u.role, finance: u.role === 'owner' || u.finance !== false }
+}
+const pubUser = (id, u) => ({ id, name: u.name, phone: u.phone, role: u.role, finance: u.role === 'owner' || u.finance !== false, active: u.active !== false })
+async function setup(b) {
+  const name = clean(b.name, 60), phone = normPhone(b.phone), pw = String(b.password || '')
+  if (!name || phone.length < 9) bad('צריך שם ומספר טלפון')
+  if (pw.length < 6) bad('הסיסמה צריכה להיות לפחות 6 תווים')
+  const s = crypto.randomBytes(12).toString('hex'), uid = 'u' + rid()
+  const res = await store().setJSON('users', { [uid]: { name, phone, role: 'owner', s, h: hash(pw, s), v: 1 } }, { onlyIfNew: true })
+  if (!res.modified) bad('המערכת כבר הוגדרה. נכנסים עם הטלפון והסיסמה', 409)
+  await seed()
+  return { token: await sign({ u: uid, v: 1, x: Date.now() + 30 * 864e5 }) }
+}
+async function login(b) {
+  const phone = normPhone(b.phone), users = (await read('users')) || {}
+  const hit = Object.entries(users).find(([, u]) => u.phone === phone && u.active !== false)
+  await new Promise(r => setTimeout(r, 250))
+  if (!hit || hash(b.password, hit[1].s) !== hit[1].h) bad('הטלפון או הסיסמה לא נכונים', 401)
+  return { token: await sign({ u: hit[0], v: hit[1].v || 1, x: Date.now() + 30 * 864e5 }) }
+}
+async function saveUser(sess, b) {
+  const id = clean(b.id, 20) || 'u' + rid(), name = clean(b.name, 60), phone = normPhone(b.phone), pw = String(b.password || '')
+  if (!name || phone.length < 9) bad('צריך שם ומספר טלפון')
+  if (pw && pw.length < 6) bad('הסיסמה צריכה להיות לפחות 6 תווים')
+  await mutate('users', d => {
+    for (const [k, u] of Object.entries(d)) if (k !== id && u.phone === phone) bad('מספר הטלפון הזה כבר שייך ל' + u.name, 409)
+    const old = d[id]
+    if (!old && !pw) bad('למשתמש חדש צריך סיסמה ראשונה')
+    if (old && old.role === 'owner' && b.active === false) bad('אי אפשר לנתק את הבעלים')
+    const u = { ...(old || { role: 'partner', v: 1 }), name, phone, finance: b.finance !== false, active: b.active !== false }
+    if (pw) { u.s = crypto.randomBytes(12).toString('hex'); u.h = hash(pw, u.s); u.v = (u.v || 1) + (old ? 1 : 0) }
+    if (old && old.active !== false && u.active === false) u.v = (u.v || 1) + 1
+    d[id] = u; return d
+  })
+  return { id }
+}
+async function myPassword(sess, b) {
+  const pw = String(b.password || ''); if (pw.length < 6) bad('הסיסמה צריכה להיות לפחות 6 תווים')
+  let v = 1
+  await mutate('users', d => {
+    const u = d[sess.uid]; if (!u) bad('המשתמש לא נמצא', 404)
+    if (hash(b.old, u.s) !== u.h) bad('הסיסמה הנוכחית לא נכונה', 403)
+    u.s = crypto.randomBytes(12).toString('hex'); u.h = hash(pw, u.s); u.v = v = (u.v || 1) + 1; return d
+  })
+  return { token: await sign({ u: sess.uid, v, x: Date.now() + 30 * 864e5 }) }
+}
+
+/* ---------- first data: what was already decided in the Claude dashboard ---------- */
+async function seed() {
+  await mutate('products', d => Object.keys(d).length ? undefined : Object.fromEntries([
+    ['Smash Pilsner', 'לאגר צ׳כי בהיר'], ['Weissbier', 'בירת חיטה בווארית'], ['American IPA', 'IPA אמריקאית'], ['Dry Stout Oak Aged', 'סטאוט אירי עם שבבי אלון'],
+  ].map(([beer, style]) => ['p' + rid(), { beer, style, pack: 'חבית 20 ל׳', liters: 20, price: 360, floor: 0, line: 'שיטה', active: true }])))
+  await mutate('fin/rates', d => (Object.keys(d).length ? undefined : { '2026-10': 2.76 }))
+  await mutate('fin/liters', d => (Object.keys(d).length ? undefined : { '1a4031b6-d3e9-4b1f-945e-08afcd650876': { liters: 0, note: 'מקדמה. המס ישולם כשהבירה תסופק' } }))
+  await mutate('settings', d => (Object.keys(d).length ? undefined : { listPrice: 18, kegLiters: 20, vatRate: 18 }))
+  await mutate('suppliers', d => (Object.keys(d).length ? undefined : { s_naftali: { name: 'נפתלי', kind: 'חומרי גלם לבירה', contact: 'נפתלי', phone: '053-621-4519', terms: 'שוטף+60', method: 'כרטיס אשראי', notes: 'ציוד וחומרי גלם לבישול בירה' } }))
+}
+
+/* ---------- Morning (Green Invoice API) ---------- */
+async function morningToken(force) {
+  const cfg = await read('sys/morning')
+  if (!cfg || !cfg.id || !cfg.secret) bad('עוד לא הוזן מפתח API של מורנינג. מזינים אותו בהגדרות.', 412)
+  const t = await read('sys/token')
+  if (!force && t && t.token && t.kid === cfg.id && t.exp > Date.now() + 60e3) return t.token
+  const r = await _fetch(MORNING + '/account/token', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: cfg.id, secret: cfg.secret, grant_type: 'client_credentials' }) })
+  const j = await r.json().catch(() => ({}))
+  const token = (j && (j.token || j.access_token)) || r.headers.get('x-authorization-bearer')
+  if (!r.ok || !token) bad('מורנינג לא אישר את המפתח' + (j && (j.errorMessage || j.message) ? ': ' + clean(j.errorMessage || j.message, 120) : '') + '. בודקים את המפתח בהגדרות.', 502)
+  let exp = Date.now() + 50 * 60e3
+  const e = +(j.expires_in || 0) || +(j.expires || 0)
+  if (e > 1e12) exp = Math.min(exp, e); else if (e > 1e9) exp = Math.min(exp, e * 1000); else if (e > 60) exp = Date.now() + (e - 60) * 1000
+  await store().setJSON('sys/token', { token, exp, kid: cfg.id })
+  return token
+}
+async function morning(path, body) {
+  let tok = await morningToken(false)
+  for (let i = 0; i < 2; i++) {
+    const r = await _fetch(MORNING + path, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + tok }, body: JSON.stringify(body || {}) })
+    if (r.status === 401 && i === 0) { tok = await morningToken(true); continue }
+    const j = await r.json().catch(() => null)
+    if (!r.ok) bad('שגיאה ממורנינג' + (j && (j.errorMessage || j.message) ? ': ' + clean(j.errorMessage || j.message, 120) : ' (' + r.status + ')'), 502)
+    return j || {}
+  }
+}
+async function morningAll(path, body) {
+  const out = []
+  for (let page = 1; page <= 30; page++) {
+    const j = await morning(path, { ...body, page, pageSize: 100 })
+    const items = Array.isArray(j.items) ? j.items : []
+    out.push(...items)
+    const total = +j.total
+    if (items.length < 100 || (isFinite(total) && out.length >= total)) break
+  }
+  return out
+}
+
+/* income documents: amounts, open balance, client, and the liters of beer on each line */
+const DOC_NAMES = { 10: 'הצעת מחיר', 100: 'הזמנה', 200: 'תעודת משלוח', 300: 'חשבון עסקה', 305: 'חשבונית מס', 320: 'חשבונית מס/קבלה', 330: 'חשבונית זיכוי', 400: 'קבלה' }
+const NOT = /כוס|גז|שמרים|סיור|סדנ|אירוע|הובל|משלוח|פיקדון|פקדון|ברמן|קוקטייל|שירותי בר/
+const PACK = /בקבוק|פחית|פחיות|bottle|\bcans?\b/i
+const ML = /(\d{3,4})\s*(?:מ["״']?ל|ml)/i
+const LTR = /(\d+(?:[.,]\d+)?)\s*(?:ליטר|ל["׳']|ltr|lt|l)(?![a-z])/i
+const BEER = /בירה|חבית|חביות|beer|keg/i, KEG = /חבית|חביות|keg/i
+function normDoc(d, kegL) {
+  const lines = Array.isArray(d.income) ? d.income : []
+  let kegLiters = 0, beerExVat = 0, packLiters = 0, barrelLiters = 0
+  const unknown = [], notes = []
+  for (const l of lines) {
+    const t = String(l.description || ''), p = Number(l.price), q = Number(l.quantity)
+    if (NOT.test(t) || !(q > 0)) continue
+    let got = false
+    if (PACK.test(t)) {
+      const ml = t.match(ML), lt = t.match(LTR)
+      packLiters += q * (ml ? Number(ml[1]) / 1000 : lt ? Number(lt[1].replace(',', '.')) : 0.33); got = true
+    } else if (p >= 10 && p <= 35 && q > 1) {
+      kegLiters += q; beerExVat += Number(l.amount) || p * q; got = true
+    } else {
+      const lt = t.match(LTR)
+      if (lt && Number(lt[1].replace(',', '.')) > 0) { barrelLiters += q * Number(lt[1].replace(',', '.')); got = true }
+      else if (KEG.test(t)) { barrelLiters += q * kegL; got = true }
+    }
+    if (got && /מקדמה/.test(t)) notes.push('מקדמה')
+    if (!got && BEER.test(t)) unknown.push(t.trim())
+  }
+  const date = String(d.documentDate || '')
+  return {
+    id: String(d.id), date, month: date.slice(0, 7), type: Number(d.type), typeName: DOC_NAMES[d.type] || String(d.type),
+    number: String(d.number ?? ''), status: Number(d.status), client: (d.client && d.client.name) || '', clientId: (d.client && d.client.id) || '',
+    exVat: Number(d.amountExcludeVat ?? d.amountDueVat ?? 0), vat: Number(d.vat || 0), total: Number(d.amount || 0),
+    opened: Number(d.amountOpened || 0), remarks: String(d.remarks || ''), description: String(d.description || ''),
+    liters: r2(kegLiters + packLiters + barrelLiters), kegLiters: r2(kegLiters), packLiters: r2(packLiters), barrelLiters: r2(barrelLiters),
+    beerExVat: r2(beerExVat), beerUnknown: unknown.join(' · '), beerNote: [...new Set(notes)].join(', '),
+  }
+}
+function normExpense(e) {
+  const credit = Number(e.documentType) === 330 && Number(e.amountLocal ?? e.amount) > 0 ? -1 : 1
+  const date = String(e.date || '')
+  const sup = (e.supplier && e.supplier.name) || (e.data && e.data.supplier && e.data.supplier.name) || ''
+  return {
+    id: String(e.id), date, month: date.slice(0, 7), reportMonth: String(e.reportingDate || '').slice(0, 7),
+    supplier: sup.replace(/\s+/g, ' ').trim(), supplierId: (e.supplier && e.supplier.id) || '',
+    category: (e.accountingClassification && e.accountingClassification.title) || 'ללא סיווג', docType: Number(e.documentType), number: String(e.number ?? ''),
+    exVat: credit * Number(e.businessAmountExcludeVat ?? e.amountExcludeVat ?? 0), vat: credit * Number(e.businessVat ?? e.vat ?? 0),
+    deductibleVat: credit * Number(e.deductibleVat ?? e.vat ?? 0), total: credit * Number(e.businessAmount ?? e.amountLocal ?? e.amount ?? 0),
+  }
+}
+async function finance(sess, url) {
+  if (!sess.finance) bad('אין לך הרשאה לכספים', 403)
+  const force = url.searchParams.get('force') === '1'
+  const cache = await read('cache/morning')
+  let m = cache
+  if (force || !cache || Date.now() - cache.at > 15 * 60e3) {
+    const st = (await read('settings')) || {}, kegL = +st.kegLiters || 20
+    const today = todayIL(), endY = String(+today.slice(0, 4) + 1)
+    const [docs, exps] = await Promise.all([
+      morningAll('/documents/search', { fromDate: START, toDate: endY + '-12-31', sort: 'documentDate' }),
+      morningAll('/expenses/search', { fromDate: '2026-10-01', toDate: endY + '-12-01' }),
+    ])
+    m = {
+      at: Date.now(),
+      income: docs.map(d => normDoc(d, kegL)),
+      expenses: exps.filter(e => e.active !== false && Number(e.status) !== 100).map(normExpense),
+    }
+    await store().setJSON('cache/morning', m)
+  }
+  let payroll = [], payrollError = ''
+  try {
+    usePubStore(getStore({ name: 'sheeta-pub', consistency: 'strong' }))
+    const out = await payByRole('מבשלה', '2026-10', null)
+    payroll = out.rows
+  } catch (e) { payrollError = 'השכר מאפליקציית הפאב לא נטען' ; console.error('payroll', e) }
+  const [manual, liters, rates, settings] = await Promise.all(['fin/manual', 'fin/liters', 'fin/rates', 'settings'].map(read))
+  return { at: m.at, income: m.income, expenses: m.expenses, payroll, payrollError, manual: manual || {}, liters: liters || {}, rates: rates || {}, settings: settings || {} }
+}
+async function syncMorning() {
+  const [clients, sups] = await Promise.all([morningAll('/clients/search', { active: true }), morningAll('/suppliers/search', { active: true })])
+  let nc = 0, ns = 0
+  const pick = (o, ...k) => { for (const x of k) { const v = o && o[x]; if (Array.isArray(v) && v.length) return String(v[0]); if (v) return String(v) } return '' }
+  await mutate('customers', d => {
+    for (const c of clients) {
+      if (!c || !c.id || !c.name) continue
+      const hit = Object.entries(d).find(([, x]) => x.morningId === c.id) || Object.entries(d).find(([, x]) => !x.morningId && x.name === c.name)
+      const id = hit ? hit[0] : 'c' + rid(), old = hit ? hit[1] : { type: 'שיטה', active: true }
+      if (!hit) nc++
+      d[id] = { ...old, morningId: c.id, name: clean(c.name, 120), phone: old.phone || pick(c, 'phone', 'mobile'), email: old.email || pick(c, 'emails'), address: old.address || [c.address, c.city].filter(Boolean).join(', '), taxId: c.taxId || old.taxId || '' }
+    }
+    return d
+  })
+  await mutate('suppliers', d => {
+    for (const s of sups) {
+      if (!s || !s.id || !s.name) continue
+      const nm = String(s.name).trim()
+      const hit = Object.entries(d).find(([, x]) => x.morningId === s.id) || Object.entries(d).find(([, x]) => !x.morningId && (x.name === nm || nm.includes(x.name)))
+      const id = hit ? hit[0] : 's' + rid(), old = hit ? hit[1] : {}
+      if (!hit) ns++
+      d[id] = { ...old, morningId: s.id, name: hit && old.name && old.name.length < nm.length && nm.includes(old.name) ? old.name : clean(nm, 120), morningName: clean(nm, 120), phone: old.phone || pick(s, 'phone', 'mobile'), email: old.email || pick(s, 'emails'), taxId: s.taxId || old.taxId || '' }
+    }
+    return d
+  })
+  return { customers: clients.length, suppliers: sups.length, newCustomers: nc, newSuppliers: ns }
+}
+
+/* ---------- business data ---------- */
+async function state(sess) {
+  const keys = ['users', 'customers', 'suppliers', 'products', 'orders', 'stock', 'settings', 'sys/morning']
+  const [users, customers, suppliers, products, orders, stock, settings, mcfg] = (await Promise.all(keys.map(read))).map(x => x || {})
+  return {
+    me: sess, now: Date.now(), today: todayIL(),
+    users: sess.role === 'owner' ? Object.entries(users).map(([id, u]) => pubUser(id, u)) : [],
+    customers, suppliers, products, orders, stock: stock.moves || [], settings,
+    morning: { configured: !!(mcfg.id && mcfg.secret), id: mcfg.id ? String(mcfg.id).slice(0, 6) + '…' : '' },
+  }
+}
+const ORDER_ST = ['received', 'reserved', 'ready', 'scheduled', 'delivered', 'cancelled']
+async function saveCustomer(sess, b) {
+  const id = clean(b.id, 20) || 'c' + rid(), name = clean(b.name, 120); if (!name) bad('חסר שם לקוח')
+  await mutate('customers', d => {
+    const old = d[id] || {}
+    d[id] = { ...old, name, type: clean(b.type, 30) || 'שיטה', contact: clean(b.contact, 60), phone: clean(b.phone, 30), email: clean(b.email, 120), address: clean(b.address, 160), area: clean(b.area, 40), days: clean(b.days, 60), terms: clean(b.terms, 40), notes: clean(b.notes, 1000), active: b.active !== false }
+    return d
+  })
+  return { id }
+}
+async function saveSupplier(sess, b) {
+  const id = clean(b.id, 20) || 's' + rid(), name = clean(b.name, 120); if (!name) bad('חסר שם ספק')
+  await mutate('suppliers', d => {
+    const old = d[id] || {}
+    d[id] = { ...old, name, kind: clean(b.kind, 60), contact: clean(b.contact, 60), phone: clean(b.phone, 30), email: clean(b.email, 120), terms: clean(b.terms, 40), method: clean(b.method, 40), notes: clean(b.notes, 1000) }
+    return d
+  })
+  return { id }
+}
+async function saveProduct(sess, b) {
+  const id = clean(b.id, 20) || 'p' + rid(), beer = clean(b.beer, 80); if (!beer) bad('חסר שם בירה')
+  await mutate('products', d => {
+    d[id] = { ...(d[id] || {}), beer, style: clean(b.style, 80), pack: clean(b.pack, 40) || 'חבית 20 ל׳', liters: num(b.liters, 0, 1000), price: num(b.price, 0, 1e6), floor: num(b.floor, 0, 1e5), line: clean(b.line, 30) || 'שיטה', active: b.active !== false }
+    return d
+  })
+  return { id }
+}
+function stockMovesFor(order, id) {
+  if (order.status !== 'delivered') return []
+  return (order.lines || []).filter(l => l.productId && l.qty > 0).map(l => ({ id: 'o' + id + '.' + l.productId, at: order.deliveredAt || todayIL(), productId: l.productId, qty: -l.qty, kind: 'delivery', orderId: id }))
+}
+async function saveOrder(sess, b) {
+  const id = clean(b.id, 20) || 'o' + rid()
+  const customerId = clean(b.customerId, 20); if (!customerId) bad('צריך לבחור לקוח')
+  const lines = (Array.isArray(b.lines) ? b.lines : []).map(l => ({ productId: clean(l.productId, 20), desc: clean(l.desc, 120), qty: num(l.qty, 0, 1e5), price: num(l.price, 0, 1e6) })).filter(l => (l.productId || l.desc) && l.qty > 0).slice(0, 40)
+  if (!lines.length) bad('צריך לפחות שורה אחת עם כמות')
+  const status = ORDER_ST.includes(b.status) ? b.status : 'received'
+  let saved
+  await mutate('orders', d => {
+    const old = d[id] || {}
+    const no = old.no || Math.max(1000, ...Object.values(d).map(o => +o.no || 0)) + 1
+    saved = {
+      ...old, no, customerId, lines, status,
+      date: dOK(b.date) ? b.date : (old.date || todayIL()), due: dOK(b.due) ? b.due : '', source: clean(b.source, 30),
+      kegsOut: num(b.kegsOut, 0, 1e4), kegsBack: num(b.kegsBack, 0, 1e4), invoiceNo: clean(b.invoiceNo, 30), notes: clean(b.notes, 1000),
+      deliveredAt: status === 'delivered' ? (dOK(b.deliveredAt) ? b.deliveredAt : (old.deliveredAt || todayIL())) : '',
+      createdAt: old.createdAt || Date.now(), by: old.by || sess.name, updatedAt: Date.now(),
+    }
+    d[id] = saved; return d
+  })
+  await mutate('stock', d => { const moves = (d.moves || []).filter(m => m.orderId !== id); d.moves = moves.concat(stockMovesFor(saved, id)); return d })
+  return { id, no: saved.no }
+}
+async function delOrder(sess, b) {
+  const id = clean(b.id, 20)
+  await mutate('orders', d => { if (!d[id]) return undefined; delete d[id]; return d })
+  await mutate('stock', d => { const n = (d.moves || []).filter(m => m.orderId !== id); if (n.length === (d.moves || []).length) return undefined; d.moves = n; return d })
+}
+async function stockMove(sess, b) {
+  const productId = clean(b.productId, 20), qty = num(b.qty, -1e5, 1e5)
+  if (!productId || !qty) bad('צריך מוצר וכמות')
+  await mutate('stock', d => { (d.moves = d.moves || []).push({ id: 'm' + rid(), at: dOK(b.at) ? b.at : todayIL(), productId, qty, kind: b.kind === 'packaging' ? 'packaging' : 'adjust', note: clean(b.note, 120), by: sess.name }); return d })
+}
+async function delMove(sess, b) {
+  const id = clean(b.id, 30)
+  await mutate('stock', d => { const n = (d.moves || []).filter(m => m.id !== id || m.kind === 'delivery'); if (n.length === (d.moves || []).length) return undefined; d.moves = n; return d })
+}
+const delFrom = key => async (sess, b) => { const id = clean(b.id, 40); await mutate(key, d => { if (!d[id]) return undefined; delete d[id]; return d }) }
+
+/* ---------- money: what Morning does not hold ---------- */
+const finOnly = fn => async (sess, b) => { if (!sess.finance) bad('אין לך הרשאה לכספים', 403); return fn(sess, b) }
+async function addManual(sess, b) {
+  const month = ymOK(b.month) ? b.month : bad('צריך חודש'), amount = num(b.amount, 0, 1e8); if (!(amount > 0)) bad('צריך סכום')
+  await mutate('fin/manual', d => { d['m' + rid()] = { month, item: clean(b.item, 60) || 'אחר', amount, note: clean(b.note, 80), by: sess.name }; return d })
+}
+async function setLiters(sess, b) {
+  const id = clean(b.id, 60); if (!/^[A-Za-z0-9_.:@+-]{1,60}$/.test(id)) bad('חשבונית לא תקינה')
+  if (b.clear) { await mutate('fin/liters', d => { if (!d[id]) return undefined; delete d[id]; return d }); return }
+  const liters = num(b.liters, 0, 1e6)
+  await mutate('fin/liters', d => { d[id] = { liters: r2(liters), note: clean(b.note, 80), by: sess.name }; return d })
+}
+async function setRate(sess, b) {
+  const from = ymOK(b.from) ? b.from : bad('צריך חודש'), rate = num(b.rate, 0, 100); if (!(rate > 0)) bad('צריך תעריף')
+  await mutate('fin/rates', d => { d[from] = Math.round(rate * 10000) / 10000; return d })
+}
+async function saveSettings(sess, b) {
+  if (b.morningId !== undefined || b.morningSecret !== undefined) {
+    const id = clean(b.morningId, 200), sec = clean(b.morningSecret, 400)
+    if (!id || !sec) bad('צריך גם מזהה וגם סוד של המפתח')
+    await store().setJSON('sys/morning', { id, secret: sec, at: Date.now() })
+    await store().delete('sys/token').catch(() => {})
+    await store().delete('cache/morning').catch(() => {})
+    await morningToken(true) // check the key now, so a wrong one is reported at once
+    return { ok: true }
+  }
+  await mutate('settings', d => ({ ...d, listPrice: num(b.listPrice, 0, 1000) || 18, kegLiters: num(b.kegLiters, 1, 100) || 20, vatRate: num(b.vatRate, 0, 50) || 18 }))
+}
+
+const ROUTES = {
+  sync: { owner: false, fn: syncMorning },
+  customer: { fn: saveCustomer }, supplier: { fn: saveSupplier }, product: { fn: saveProduct },
+  order: { fn: saveOrder }, orderdel: { fn: delOrder },
+  stock: { fn: stockMove }, stockdel: { fn: delMove },
+  manual: { fn: finOnly(addManual) }, manualdel: { fn: finOnly(delFrom('fin/manual')) },
+  liters: { fn: finOnly(setLiters) }, rate: { fn: finOnly(setRate) },
+  settings: { owner: true, fn: saveSettings },
+  user: { owner: true, fn: saveUser },
+  password: { fn: myPassword },
+}
+
+export default async (req, context) => {
+  _req = null
+  try {
+    const url = new URL(req.url), path = url.pathname.replace(/^\/manage\/api\/?/, '').replace(/\/$/, '')
+    const body = async () => { try { const t = await req.text(); if (t.length > 60000) bad('הבקשה גדולה מדי', 413); return t ? JSON.parse(t) : {} } catch (e) { if (e instanceof HttpError) throw e; return {} } }
+    if (req.method === 'GET' && path === 'status') return json({ setup: !!(await read('users')) })
+    if (req.method === 'POST' && path === 'login') return json(await login(await body()))
+    if (req.method === 'POST' && path === 'setup') return json(await setup(await body()))
+    const sess = await session(req)
+    if (!sess) return json({ error: 'צריך להתחבר מחדש' }, 401)
+    if (req.method === 'GET' && path === 'state') return json(await state(sess))
+    if (req.method === 'GET' && path === 'finance') return json(await finance(sess, url))
+    const r = ROUTES[path]
+    if (req.method !== 'POST' || !r) return json({ error: 'לא נמצא' }, 404)
+    if (r.owner && sess.role !== 'owner') return json({ error: 'רק הבעלים יכול לעשות את זה' }, 403)
+    return json((await r.fn(sess, await body())) || { ok: true })
+  } catch (e) {
+    if (e instanceof HttpError) return json({ error: e.message }, e.status)
+    console.error('manage api error', e)
+    return json({ error: 'תקלה בשרת. נסו שוב בעוד רגע (' + String((e && e.message) || e).slice(0, 120) + ')' }, 500)
+  }
+}
+
+export const config = { path: '/manage/api/*' }
