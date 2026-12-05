@@ -1,5 +1,5 @@
 // Network first, so every open gets the newest version; the cached copy is only for opening offline.
-// Also shows the manager's push notifications (clock in / clock out).
+// Also shows the manager's push notifications (clock in / clock out, till reports).
 const CACHE = 'sheeta-v2'
 const SHELL = ['/', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/apple-touch-icon.png']
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).catch(() => {})); self.skipWaiting() })
