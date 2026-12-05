@@ -7,6 +7,7 @@ import { payByRole, useStore as usePubStore } from './api.mjs'
 
 const TZ = 'Asia/Jerusalem'
 const MORNING = 'https://api.greeninvoice.co.il/api/v1'
+const TOKEN_URL = 'https://api.morning.co/idp/v1/oauth/token'
 const START = '2026-10-18' // the first day of the Morning account; nothing before it counts
 let _store = null
 export function useStore(s) { _store = s } // for local tests
@@ -136,13 +137,30 @@ async function morningToken(force) {
   if (!cfg || !cfg.id || !cfg.secret) bad('עוד לא הוזן מפתח API של מורנינג. מזינים אותו בהגדרות.', 412)
   const t = await read('sys/token')
   if (!force && t && t.token && t.kid === cfg.id && t.exp > Date.now() + 60e3) return t.token
-  const r = await _fetch(MORNING + '/account/token', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: cfg.id, secret: cfg.secret, grant_type: 'client_credentials' }) })
-  const j = await r.json().catch(() => ({}))
-  const token = (j && (j.token || j.access_token)) || r.headers.get('x-authorization-bearer')
-  if (!r.ok || !token) bad('מורנינג לא אישר את המפתח' + (j && (j.errorMessage || j.message) ? ': ' + clean(j.errorMessage || j.message, 120) : '') + '. בודקים את המפתח בהגדרות.', 502)
+  // Since Morning's 2026 update, tokens come from its identity service (OAuth client credentials).
+  // The old /account/token is tried only if the new address does not answer at all.
+  const tries = [
+    [TOKEN_URL, { grant_type: 'client_credentials', client_id: cfg.id, client_secret: cfg.secret }],
+    [MORNING + '/account/token', { id: cfg.id, secret: cfg.secret, grant_type: 'client_credentials' }],
+  ]
+  let r = null, j = {}, token = '', why = []
+  for (const [url, body] of tries) {
+    try { r = await _fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(body) }) }
+    catch (e) { why.push('אין תשובה (' + clean(e && e.message, 60) + ')'); continue }
+    j = await r.json().catch(() => ({})) || {}
+    token = j.accessToken || j.access_token || j.token || (j.data && (j.data.accessToken || j.data.access_token)) || r.headers.get('x-authorization-bearer') || ''
+    if (r.ok && token) break
+    why.push(r.status + (j.errorMessage || j.error_description || j.message || j.error ? ' ' + clean(j.errorMessage || j.error_description || j.message || j.error, 100) : ''))
+    token = ''
+    if (r.status !== 404 && r.status !== 405) break // the new address answered: its answer is the verdict
+  }
+  if (!token) { console.error('morning token', why.join(' | ')); bad('מורנינג לא אישר את המפתח (' + why.join(' · ') + '). בודקים שהמזהה והסוד הודבקו במקומות הנכונים, בלי רווחים.', 502) }
   let exp = Date.now() + 50 * 60e3
-  const e = +(j.expires_in || 0) || +(j.expires || 0)
-  if (e > 1e12) exp = Math.min(exp, e); else if (e > 1e9) exp = Math.min(exp, e * 1000); else if (e > 60) exp = Date.now() + (e - 60) * 1000
+  const ea = j.expiresAt ?? j.expires_at, ei = +(j.expires_in || j.expiresIn || 0), eo = +(j.expires || 0)
+  const at = typeof ea === 'string' && isNaN(+ea) ? Date.parse(ea) : +ea
+  if (at > 1e12) exp = Math.min(exp, at - 60e3); else if (at > 1e9) exp = Math.min(exp, at * 1000 - 60e3)
+  else if (ei > 60) exp = Date.now() + (ei - 60) * 1000
+  else if (eo > 1e12) exp = Math.min(exp, eo); else if (eo > 1e9) exp = Math.min(exp, eo * 1000)
   await store().setJSON('sys/token', { token, exp, kid: cfg.id })
   return token
 }
@@ -226,6 +244,7 @@ async function finance(sess, url) {
   if (force || !cache || Date.now() - cache.at > 15 * 60e3) {
     const st = (await read('settings')) || {}, kegL = +st.kegLiters || 20
     const today = todayIL(), endY = String(+today.slice(0, 4) + 1)
+    await morningToken(false) // one token for both searches
     const [docs, exps] = await Promise.all([
       morningAll('/documents/search', { fromDate: START, toDate: endY + '-12-31', sort: 'documentDate' }),
       morningAll('/expenses/search', { fromDate: '2026-10-01', toDate: endY + '-12-01' }),
@@ -247,6 +266,7 @@ async function finance(sess, url) {
   return { at: m.at, income: m.income, expenses: m.expenses, payroll, payrollError, manual: manual || {}, liters: liters || {}, rates: rates || {}, settings: settings || {} }
 }
 async function syncMorning() {
+  await morningToken(false)
   const [clients, sups] = await Promise.all([morningAll('/clients/search', { active: true }), morningAll('/suppliers/search', { active: true })])
   let nc = 0, ns = 0
   const pick = (o, ...k) => { for (const x of k) { const v = o && o[x]; if (Array.isArray(v) && v.length) return String(v[0]); if (v) return String(v) } return '' }
