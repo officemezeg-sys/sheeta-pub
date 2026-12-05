@@ -426,7 +426,7 @@ function empModal(id){openM(()=>{const c=C(),e=id?S.staff[id]:null;if(id&&!e)ret
  const E=e||{name:'',role:c.roles[0],active:true,phone:''},P=(id&&S.pay[id])||{type:'hourly'},roles=[...new Set([...c.roles,E.role].filter(Boolean))],hp=id&&S.hasPin[id];
  let h=`<h2>${id?esc(E.name):'עובד חדש'}</h2><form data-form="emp" data-id="${esc(id||'')}" data-type="${P.type==='monthly'?'monthly':'hourly'}" class="stack-f" style="margin-top:14px">
  <div class="f2"><label>שם<input name="name" value="${esc(E.name)}" required maxlength="60"></label><label>תפקיד עיקרי<select name="role">${roles.map(x=>`<option${x===E.role?' selected':''}>${esc(x)}</option>`).join('')}</select></label><label>טלפון, לכניסה לאפליקציה<input name="phone" type="tel" inputmode="tel" dir="ltr" value="${esc(E.phone||'')}"></label></div>
- <div class="f2"><label>קוד כניסה, 4 ספרות<input name="pin" inputmode="numeric" maxlength="4" autocomplete="off" dir="ltr" placeholder="${hp?'מוגדר. כותבים קוד חדש כדי להחליף':'למשל 4821'}"></label></div>
+ <div class="f2"><label>קוד כניסה, 4 ספרות<input name="pin" inputmode="numeric" maxlength="4" autocomplete="off" dir="ltr" placeholder="${hp?'מוגדר. כותבים קוד חדש כדי להחליף':'למשל 4821'}"></label><label>תחילת עבודה<input name="since" type="date" value="${esc(E.since||(id?'':ymd(new Date(NOW()))))}"></label></div>
  <div class="f2"><label>סוג שכר<select name="type"><option value="hourly"${P.type!=='monthly'?' selected':''}>לפי שעה</option><option value="monthly"${P.type==='monthly'?' selected':''}>משכורת חודשית</option></select></label><label class="hourly">תעריף לשעה (₪)<input name="rate" type="number" step="0.01" min="0" inputmode="decimal" value="${P.rate||''}"></label><label class="monthly">משכורת חודשית (₪)<input name="salary" type="number" step="1" min="0" value="${P.salary||''}"></label><label>נסיעות ליום עבודה (₪)<input name="travel" type="number" step="0.1" min="0" value="${P.travel||''}"></label></div>
  <fieldset><legend>יכול/ה להירשם למשמרות של</legend><div class="chips">${roles.map(r=>`<label class="chk"><input type="checkbox" name="roles" value="${esc(r)}"${((E.roles&&E.roles.length)?E.roles:[E.role]).includes(r)?' checked':''}>${esc(r)}</label>`).join('')}</div></fieldset>
  <label>הערות פרטיות, רק אתה רואה<textarea name="notes" maxlength="2000">${esc(P.notes||'')}</textarea></label>
@@ -484,7 +484,7 @@ function vSetup(){const c=C();
  <div class="f2"><label>עובד יכול לבטל משמרת עד (שעות לפני)<input type="number" name="lockH" min="0" value="${c.lockH}"></label></div>
  <label>תפקידים, אחד בכל שורה<textarea name="roles" rows="8">${esc(c.roles.join('\n'))}</textarea></label>
  <div><button class="btn y">שמירת הגדרות</button></div></form>
- <div class="stack-f">${vPush()}<div class="card sand"><h2>איך העובדים נכנסים</h2><ol style="padding-inline-start:20px;line-height:1.75;margin-bottom:0"><li>בלשונית "עובדים" מוסיפים לכל עובד טלפון וקוד של 4 ספרות.</li><li>אחרי השמירה אפשר לשלוח לו בוואטסאפ את הקישור והקוד.</li><li>העובד פותח את <b class="t">${esc(location.host)}</b> בטלפון, נכנס, ומוסיף למסך הבית.</li><li>מי שבלי טלפון מחתים בטאבלט בפאב, עם אותו קוד.</li></ol></div>
+ <div class="stack-f">${vPush()}<div class="card"><h2>חיבור ל־Claude</h2><p>הקישור הזה מחבר את האפליקציה ל־Claude, כדי שהשכר של העובדים בתפקיד העיקרי "מבשלה" ייכנס לדשבורד הכספים. Claude רק קורא סכומי שכר לפי תפקיד, ולא יכול לשנות שום דבר באפליקציה.</p><div class="hd" style="margin:0"><button class="btn" data-act="mcpshow">הצגת הקישור</button><button class="btn sm danger" data-act="mcpnew">החלפת הקישור</button></div><p class="small mute" style="margin:10px 0 0">שומרים את הקישור בסוד, כמו סיסמה. החלפה מנתקת את הקישור הישן מיד, ואז מעדכנים את החדש ב־Claude.</p></div><div class="card sand"><h2>איך העובדים נכנסים</h2><ol style="padding-inline-start:20px;line-height:1.75;margin-bottom:0"><li>בלשונית "עובדים" מוסיפים לכל עובד טלפון וקוד של 4 ספרות.</li><li>אחרי השמירה אפשר לשלוח לו בוואטסאפ את הקישור והקוד.</li><li>העובד פותח את <b class="t">${esc(location.host)}</b> בטלפון, נכנס, ומוסיף למסך הבית.</li><li>מי שבלי טלפון מחתים בטאבלט בפאב, עם אותו קוד.</li></ol></div>
  <div class="card"><h2>מי רואה מה</h2><p style="margin-bottom:0">שכר, שעות והערות פרטיות של כל העובדים רואה רק אתה. כל עובד רואה את סידור המשמרות ואת לוח ההודעות, ואת השעות והשכר של עצמו בלבד. הטאבלט רואה רק שמות ומי במשמרת.</p></div>
  <form class="card stack-f" data-form="password"><h2>סיסמת מנהל</h2><label>הסיסמה הנוכחית<input type="password" name="old" id="pw-o" autocomplete="current-password" dir="ltr" required></label><label>סיסמה חדשה, לפחות 6 תווים<input type="password" name="code" id="pw-n" autocomplete="new-password" dir="ltr" required minlength="6"></label><div><button class="btn">החלפת סיסמה</button></div><p class="small mute" style="margin:0">החלפה מנתקת את מסך הניהול בכל שאר המכשירים.</p></form></div></div>`}
 
@@ -530,6 +530,7 @@ function outModal(id,kioskPin){const op=kioskPin===undefined?openPunch(id):{in:S
  <label>איך היה? מה חשוב לדעת (מלאי, תקלה, לקוח)<textarea name="note" maxlength="600"></textarea></label>
  <button class="btn y big">החתמת יציאה</button></form>`)}
 function pinpad(title,ok){PIN={b:'',ok};openM(()=>`<h2 style="text-align:center">${esc(title)}</h2><div class="pins">${[0,1,2,3].map(i=>`<i class="${i<PIN.b.length?'on':''}"></i>`).join('')}</div><div class="pinpad">${['1','2','3','4','5','6','7','8','9','','0','⌫'].map(k=>k?`<button type="button" data-act="pk" data-k="${k}" aria-label="${k==='⌫'?'מחיקה':k}">${k}</button>`:'<span></span>').join('')}</div>`)}
+function mcpModal(url){closeAll();openM(()=>`<h2>הקישור לחיבור ל־Claude</h2><p class="mute">ב־Claude מוסיפים מחבר מותאם אישית, ומדביקים את הקישור הזה בשדה של כתובת השרת.</p><textarea readonly id="mcptxt" dir="ltr" style="min-height:80px">${esc(url)}</textarea><div class="hd" style="margin-top:12px"><button class="btn y" data-act="copymcp">העתקה</button><button class="btn" data-act="close">סגירה</button></div>`)}
 const A={
  close:()=>closeM(),back:()=>closeM(),reload:()=>load(),relogin:()=>logout(),
  logout:(d,b)=>{if(armed(b))logout()},
@@ -554,6 +555,9 @@ const A={
  lpin:(d,b)=>call('postpin',{id:d.id},'',b),
  ldel:(d,b)=>{if(armed(b))call('postdel',{id:d.id},'ההודעה נמחקה',b)},
  copy:()=>{const txt=hoursTSV(),manual=()=>openM(()=>`<h2>העתקה</h2><p class="mute">מסמנים הכול ומעתיקים, ואז מדביקים באקסל או בגיליון.</p><textarea readonly style="min-height:260px">${esc(txt)}</textarea>`);try{navigator.clipboard.writeText(txt).then(()=>toast('הטבלה הועתקה. אפשר להדביק באקסל'),manual)}catch(e){manual()}},
+ mcpshow:async(d,b)=>{const j=await call('mcpget',{},'',b);if(j&&j.url)mcpModal(j.url)},
+ mcpnew:async(d,b)=>{if(!armed(b))return;const j=await call('mcpnew',{},'הקישור הוחלף. הישן כבר לא עובד',b);if(j&&j.url)mcpModal(j.url)},
+ copymcp:()=>{const t=$('#mcptxt');if(!t)return;try{navigator.clipboard.writeText(t.value).then(()=>toast('הקישור הועתק'),()=>{t.select()})}catch(e){t.select()}},
  copymsg:()=>{const t=$('#msgtxt');if(!t)return;try{navigator.clipboard.writeText(t.value).then(()=>toast('ההודעה הועתקה'),()=>{t.select()})}catch(e){t.select()}},
  kstart:async(d,b)=>{if(!armed(b))return;const j=await call('kioskstart',{},'',b);if(j&&j.token){setTok(j.token);asEmp=null;location.hash='';load();toast('המכשיר הזה הוא עכשיו שעון נוכחות')}},
  krevoke:(d,b)=>{if(armed(b))call('kioskrevoke',{},'כל הטאבלטים נותקו',b)},
@@ -581,7 +585,7 @@ const F={
   const body={sid:sid||undefined,date:fd.get('date'),start:fd.get('start'),end:fd.get('end'),role:fd.get('role'),need:fd.get('need'),note:fd.get('note'),staff:checked.filter(id=>!self.includes(id)),keepSelf:self.filter(id=>checked.includes(id)),rep:fd.get('rep')};
   const j=await call('shift',body,sid?'המשמרת נשמרה':(+body.rep?`נוספו ${+body.rep+1} משמרות`:'המשמרת נוספה'),f.querySelector('button'));if(j)closeAll()},
  emp:async(fd,f)=>{const pin=(fd.get('pin')||'').trim();if(pin&&!/^\d{4}$/.test(pin))return toast('הקוד צריך להיות 4 ספרות');
-  const body={eid:f.dataset.id||undefined,name:fd.get('name'),role:fd.get('role'),roles:fd.getAll('roles'),phone:fd.get('phone'),type:fd.get('type'),rate:fd.get('rate'),salary:fd.get('salary'),travel:fd.get('travel'),notes:fd.get('notes'),pin};
+  const body={eid:f.dataset.id||undefined,name:fd.get('name'),role:fd.get('role'),roles:fd.getAll('roles'),phone:fd.get('phone'),type:fd.get('type'),rate:fd.get('rate'),salary:fd.get('salary'),travel:fd.get('travel'),notes:fd.get('notes'),since:fd.get('since')||'',pin};
   const low=body.type!=='monthly'&&+body.rate&&+body.rate<MINW;
   const j=await call('staff',body,low?'נשמר. שימו לב: התעריף נמוך משכר המינימום, ₪35.40 לשעה':'נשמר',f.querySelector('button'));if(!j)return;
   if(pin&&body.phone){S.staff[j.eid]=Object.assign({},S.staff[j.eid],{name:body.name,phone:body.phone});sendInfo(j.eid,pin)}else if(!f.dataset.id)closeAll()},

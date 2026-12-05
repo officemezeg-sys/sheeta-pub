@@ -415,7 +415,10 @@ async function saveStaff(sess, b) {
     const roles = [...new Set((Array.isArray(b.roles) ? b.roles : []).map(r => clean(r, 40)).filter(Boolean))].slice(0, 12)
     const old = d[eid] || {}
     const active = b.active === undefined ? old.active !== false : (b.active !== false && b.active !== '0')
+    // since: the first day of work. Sent from the form; a new employee without one starts today.
+    const since = dOK(b.since) ? b.since : (old.since || (old.name ? '' : todayIL()))
     d[eid] = { name, role: clean(b.role, 40), roles, phone, active }
+    if (since) d[eid].since = since
     if (!active && old.ended) d[eid].ended = old.ended
     return d
   })
@@ -577,6 +580,123 @@ async function saveCfg(sess, b) {
 async function kioskStart() { const m = await read('sys/manager'); return { token: await sign({ r: 'kiosk', v: m.kv || 1, x: Date.now() + 400 * 864e5 }) } }
 async function kioskRevoke() { await mutate('sys/manager', m => ({ ...m, kv: (m.kv || 1) + 1 })) }
 
+/* ---------- pay by main role, read by Claude through a connector (MCP, read-only) ---------- */
+// The same rules as the app's own pay screen (calc and month in public/index.html), in Israel time:
+// clocked minutes, overtime after the regular day (night shift: shorter day), 125% for two hours then 150%,
+// +50% inside the Shabbat window, a break off shifts over 6 hours, or the monthly salary; travel per day worked.
+const PAY_DEF = { day: 8.6, night: 7, brk: 0, sbOn: true, sbFrom: '17:00', sbTo: '19:00' }
+const offAt = ms => { const p = parts(ms); return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - Math.floor(ms / 1000) * 1000 }
+function payCalc(p, c, now) {
+  const end = p.out || now, tot = Math.max(0, Math.min(1440, Math.round((end - p.in) / 6e4)))
+  const o1 = offAt(p.in), o2 = offAt(p.in + tot * 6e4), same = o1 === o2
+  let night = 0; const sb = new Uint8Array(tot)
+  for (let i = 0; i < tot; i++) {
+    const t = p.in + i * 6e4, d = new Date(t + (same ? o1 : offAt(t))), h = d.getUTCHours(), w = d.getUTCDay()
+    if (h >= 22 || h < 6) night++
+    if (c.sbOn) {
+      const hm = String(h).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0')
+      if ((w === 5 && hm >= c.sbFrom) || (w === 6 && hm < c.sbTo)) sb[i] = 1
+    }
+  }
+  const work = Math.max(0, tot - (c.brk > 0 && tot > 360 ? c.brk : 0)), thr = Math.round((night >= 120 ? c.night : c.day) * 60)
+  let w = 0
+  for (let i = 0; i < work; i++) { let m = i < thr ? 1 : i < thr + 120 ? 1.25 : 1.5; if (sb[i]) m += 0.5; w += m }
+  return { min: work, w }
+}
+async function payByRole(role, from, to) {
+  const now = Date.now(), cur = monthOf(now)
+  if (!ymOK(to) || to > cur) to = cur
+  if (!ymOK(from)) from = ymAdd(to, -2)
+  if (from > to) from = to
+  const months = []; for (let m = from; m <= to && months.length < 24; m = ymAdd(m, 1)) months.push(m)
+  const [cfg, staff, pay] = (await Promise.all(['cfg', 'staff', 'pay'].map(read))).map(x => x || {})
+  const c = { ...PAY_DEF, ...cfg }
+  const ids = Object.keys(staff).filter(id => staff[id] && String(staff[id].role || '') === role)
+  const byE = {}
+  if (ids.length) {
+    const docs = await Promise.all([...months, ymAdd(months[months.length - 1], 1)].map(m => read('time/' + m)))
+    for (const d of docs) for (const [eid, ps] of Object.entries(d || {})) {
+      if (!ids.includes(eid)) continue
+      for (const [pid, p] of Object.entries(ps || {})) if (p && p.in) (byE[eid] = byE[eid] || new Map()).set(pid, p)
+    }
+  }
+  const r2 = v => Math.round(v * 100) / 100, rows = []
+  for (const ym of months) for (const id of ids) {
+    const e = staff[id], pr = pay[id] || {}, monthly = pr.type === 'monthly'
+    const ps = [...(byE[id] || new Map()).values()].filter(p => monthOf(p.in) === ym)
+    const since = String(e.since || '').slice(0, 7), ended = String(e.ended || '').slice(0, 7)
+    // A monthly salary counts in each month from the first day of work to the end of employment;
+    // without a first day, only this month (and any month with clocked hours).
+    const employed = since ? since <= ym && (!ended || ended >= ym) : (e.active !== false && ym === cur)
+    if (!ps.length && !(monthly && employed)) continue
+    let min = 0, w = 0; const days = new Set()
+    for (const p of ps) { const k = payCalc(p, c, now); min += k.min; w += k.w; const q = parts(p.in); days.add(q.year + q.month + q.day) }
+    const wage = monthly ? (+pr.salary || 0) : (+pr.rate || 0) * w / 60, travel = (+pr.travel || 0) * days.size
+    rows.push({ month: ym, employee: String(e.name || ''), pay_type: monthly ? 'monthly' : 'hourly', shifts: ps.length, hours: r2(min / 60), wage: r2(wage), travel: r2(travel), total: r2(wage + travel) })
+  }
+  return { role, from: months[0], to: months[months.length - 1], updated_at: new Date(now).toISOString(), basis: 'gross pay before employer costs, as on the app pay screen', rows }
+}
+
+const MCP_PROTO = ['2025-06-18', '2025-03-26', '2024-11-05']
+async function mcpKey(make) {
+  const m = await read('sys/mcp'); if (m && m.key) return m.key
+  if (!make) return null
+  const key = crypto.randomBytes(24).toString('hex')
+  const res = await store().setJSON('sys/mcp', { key, at: Date.now() }, { onlyIfNew: true })
+  return res.modified ? key : ((await read('sys/mcp')) || {}).key
+}
+async function mcpNewKey() { const key = crypto.randomBytes(24).toString('hex'); await store().setJSON('sys/mcp', { key, at: Date.now() }); return key }
+const sameKey = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y) }
+const MCP_TOOLS = [{
+  name: 'payroll_by_role',
+  title: 'שכר לפי תפקיד',
+  description: 'Read-only. Monthly gross pay (wage plus travel, before employer costs) of the Sheeta pub app employees whose main role is the given role, worked out with the same rules as the app pay screen: clocked hours with overtime and Shabbat rates, or the monthly salary. One row per employee per month: month, employee, pay_type, shifts, hours, wage, travel, total.',
+  inputSchema: {
+    type: 'object', additionalProperties: false,
+    properties: {
+      role: { type: 'string', description: 'Main role as written in the app. Default: מבשלה' },
+      from: { type: 'string', pattern: '^\\d{4}-\\d{2}$', description: 'First month, YYYY-MM. Default: two months before the last one' },
+      to: { type: 'string', pattern: '^\\d{4}-\\d{2}$', description: 'Last month, YYYY-MM. Default and latest: this month' },
+    },
+  },
+  annotations: { title: 'שכר לפי תפקיד', readOnlyHint: true, openWorldHint: false },
+}]
+async function mcp(req, key) {
+  const k = await mcpKey(false)
+  if (!k || !sameKey(key, k)) return json({ error: 'לא נמצא' }, 404)
+  if (req.method !== 'POST') return new Response(null, { status: 405, headers: { allow: 'POST' } })
+  let msg; try { msg = JSON.parse(await req.text()) } catch { return json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, 400) }
+  const one = async m => {
+    if (!m || typeof m !== 'object' || m.jsonrpc !== '2.0') return { jsonrpc: '2.0', id: (m && m.id) ?? null, error: { code: -32600, message: 'Invalid request' } }
+    if (m.id === undefined || m.id === null) return null
+    const ok = result => ({ jsonrpc: '2.0', id: m.id, result }), err = (code, message) => ({ jsonrpc: '2.0', id: m.id, error: { code, message } })
+    const p = m.params || {}
+    if (m.method === 'initialize') return ok({
+      protocolVersion: MCP_PROTO.includes(p.protocolVersion) ? p.protocolVersion : MCP_PROTO[0],
+      capabilities: { tools: { listChanged: false } },
+      serverInfo: { name: 'sheeta-pub', title: 'שיטה · משמרות הפאב', version: '1.0.0' },
+      instructions: 'Read-only pay totals from the Sheeta pub staff app, by main role. Nothing here can change the app.',
+    })
+    if (m.method === 'ping') return ok({})
+    if (m.method === 'tools/list') return ok({ tools: MCP_TOOLS })
+    if (m.method === 'tools/call') {
+      if (p.name !== 'payroll_by_role') return err(-32602, 'Unknown tool: ' + clean(p.name, 60))
+      const a = p.arguments || {}
+      try {
+        const out = await payByRole(clean(a.role, 40) || 'מבשלה', a.from, a.to)
+        return ok({ content: [{ type: 'text', text: JSON.stringify(out) }], structuredContent: out, isError: false })
+      } catch (e) {
+        console.error('mcp payroll', e)
+        return ok({ content: [{ type: 'text', text: 'Could not read the pay data right now. Try again in a minute.' }], isError: true })
+      }
+    }
+    return err(-32601, 'Method not found')
+  }
+  const res = Array.isArray(msg) ? (await Promise.all(msg.map(one))).filter(Boolean) : await one(msg)
+  if (!res || (Array.isArray(res) && !res.length)) return new Response(null, { status: 202 })
+  return json(res)
+}
+
 const ROUTES = {
   clock: { roles: ['mgr', 'emp'], fn: (s, b) => doClock(s.r === 'mgr' ? clean(b.eid, 40) : s.eid, b.action, b, s.r === 'mgr' ? 'mgr' : 'self') },
   kiosk: { roles: ['kiosk', 'mgr'], fn: kioskPunch },
@@ -605,6 +725,8 @@ const ROUTES = {
   pushunsub: { roles: ['mgr'], fn: pushUnsub },
   pushtest: { roles: ['mgr'], fn: () => notify({ title: 'התראת ניסיון', body: 'מעכשיו תקבל כאן התראה על כל כניסה ויציאה מהמשמרת', tag: 'test', url: '/#now' }) },
   roll: { roles: ['mgr'], fn: () => roll(true, false) },
+  mcpget: { roles: ['mgr'], fn: async () => ({ url: ORIGIN + '/api/mcp/' + await mcpKey(true) }) },
+  mcpnew: { roles: ['mgr'], fn: async () => ({ url: ORIGIN + '/api/mcp/' + await mcpNewKey() }) },
 }
 
 export default async (req, context) => {
@@ -616,6 +738,8 @@ export default async (req, context) => {
     BG = context && typeof context.waitUntil === 'function'
       ? p => context.waitUntil(p)
       : p => { BGQ.push(p) }
+    const mk = path.match(/^mcp\/([a-f0-9]{16,64})$/)
+    if (mk) return await mcp(req, mk[1])
     if (req.method === 'GET' && path === 'status') return json({ setup: !!(await read('sys/manager')) })
     if (req.method === 'POST' && path === 'login') return json(await login(await body()))
     if (req.method === 'POST' && path === 'setup') return json(await setup(await body()))
