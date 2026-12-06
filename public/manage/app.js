@@ -39,7 +39,7 @@ async function call(path, body, okMsg, btn) {
   finally { if (btn && btn.isConnected) btn.removeAttribute('aria-busy') }
 }
 function setTok(t) { TOK = t || ''; try { if (TOK) localStorage.setItem('sheeta.manage.tok', TOK); else localStorage.removeItem('sheeta.manage.tok') } catch (e) {} }
-function logout() { setTok(''); S = null; F = null; closeAll(); boot() }
+function logout() { setTok(''); S = null; F = null; CAL = null; closeAll(); boot() }
 async function boot() {
   if (!TOK) { try { const st = await api('status'); NEED = st.setup ? 'login' : 'setup' } catch (e) { NEED = 'login' } draw(); return }
   NEED = null; await load()
@@ -48,6 +48,7 @@ async function load() {
   try { S = await api('state') } catch (e) { if (!e.quiet) { $('#app').innerHTML = `<div class="wrap"><div class="card">לא הצלחנו לטעון: ${esc(e.msg || '')}. <button class="btn sm" data-act="reload">שוב</button></div></div>` } return }
   draw(); paintM()
   if (ME().finance && S.morning.configured && !F && !FBUSY && ['home', 'money', 'customers', 'suppliers', 'orders'].includes(view)) loadFin(false)
+  if (S.calendar && S.calendar.configured && !CAL && !CALBUSY && !CALERR) loadCal(false)
 }
 async function loadFin(force) {
   if (FBUSY) return; FBUSY = true; FERR = ''; draw()
@@ -169,7 +170,8 @@ function vDelivery() {
   const strip = Array.from({ length: 14 }, (_, i) => addDays(today, i)).map(d => {
     const fixed = areas.filter(([, a]) => (a.days || []).includes(dow(d))), rs = runs.filter(r => r.date === d)
     const ids = [...new Set([...fixed.map(([id]) => id), ...rs.map(r => r.areaId)])]
-    return `<div class="dcell${dow(d) === 6 ? ' off' : ''}${d === today ? ' now' : ''}"><b>${DOW[dow(d)]}</b><span class="t small">${+d.slice(8)}.${+d.slice(5, 7)}</span>${ids.map(a => { const r = rs.find(x => x.areaId === a); return r ? `<button class="dchip on${r.over ? ' over' : ''}${r.done ? ' done' : ''}" data-act="run" data-id="${esc(r.key)}">${esc(areaName(a) || 'בלי אזור')}<small>${r.out} חב׳</small></button>` : `<span class="dchip">${esc(areaName(a))}</span>` }).join('')}</div>`
+    const ce = CAL ? evOn(calEvents(), d).filter(e => e.kind === 'delivery') : []
+    return `<div class="dcell${dow(d) === 6 ? ' off' : ''}${d === today ? ' now' : ''}"><b>${DOW[dow(d)]}</b><span class="t small">${+d.slice(8)}.${+d.slice(5, 7)}</span>${ce.map(e => `<button class="dchip cal" data-act="calev" data-id="${esc(e.id)}">ביומן: ${esc(e.title.replace(/^משלוח\s*[-–:]?\s*/, ''))}</button>`).join('')}${ids.map(a => { const r = rs.find(x => x.areaId === a); return r ? `<button class="dchip on${r.over ? ' over' : ''}${r.done ? ' done' : ''}" data-act="run" data-id="${esc(r.key)}">${esc(areaName(a) || 'בלי אזור')}<small>${r.out} חב׳</small></button>` : `<span class="dchip">${esc(areaName(a))}</span>` }).join('')}</div>`
   }).join('')
   const card = r => `<div class="card run click${r.late ? ' late' : ''}" data-act="run" data-id="${esc(r.key)}">
     <div class="hd" style="margin-bottom:6px"><h2 style="font-size:19px">${esc(areaName(r.areaId) || 'בלי אזור')}</h2>${r.done ? '<span class="pill ok">נמסר</span>' : r.late ? '<span class="pill bad">לא נסגר</span>' : ''}${r.over ? '<span class="pill bad">חורג מהרכב</span>' : ''}<span class="sp"></span><span class="small mute">${r.driver ? 'נהג: ' + esc(r.driver) : ''}</span></div>
@@ -186,6 +188,7 @@ function vDelivery() {
    <h2 style="margin-bottom:10px">הסבבים הקרובים</h2>
    ${Object.keys(byDay).length ? Object.entries(byDay).map(([d, rs]) => `<div class="dayh">${d === 'late' ? '<span class="neg">סבבים שעברו ולא נסגרו</span>' : esc(dayLbl(d))}</div><div class="stack-f" style="margin-bottom:14px">${rs.map(card).join('')}</div>`).join('') : `<div class="empty">אין סבבים בשבועיים הקרובים. הזמנה עם תאריך אספקה מצטרפת לבד לסבב של האזור שלה.</div>`}
   </div><div class="stack-f">
+   ${CAL ? (() => { const cm = calMissing(); return cm.length ? `<div class="card"><h2 style="margin-bottom:8px">משלוחים ביומן בלי הזמנה</h2><div class="list">${cm.map(({ e }) => `<div class="li"><div class="grow click" data-act="calev" data-id="${esc(e.id)}"><b>${esc(e.title)}</b><div class="small mute">${esc(dayLbl(e.date))}${e.cid ? ' · ' + esc(custName(e.cid)) : ' · לא זוהה לקוח'}</div></div>${e.cid ? `<button class="btn sm" data-act="calorder" data-id="${esc(e.cid)}" data-d="${e.date}">הזמנה</button>` : ''}</div>`).join('')}</div><p class="small mute" style="margin:8px 0 0">מהיומן המשותף. כשנרשמת הזמנה ללקוח לאותו יום, השורה יורדת.</p></div>` : '' })() : ''}
    <div class="card"><h2 style="margin-bottom:8px">הזמנות לשיבוץ</h2>${un.length ? `<div class="list">${un.map(([id, o]) => { const a = custArea(S.customers[o.customerId]), nd = nextDelivery(a, addDays(today, 1)); return `<div class="li"><div class="grow click" data-act="order" data-id="${esc(id)}"><b>${esc(custName(o.customerId))}</b> · הזמנה ${o.no}<div class="small mute">${esc(linesTxt(o))}</div></div>${nd ? `<button class="btn sm" data-act="setrun" data-id="${esc(id)}" data-d="${nd}">ל${esc(dayLbl(nd))}</button>` : `<button class="btn sm" data-act="cust" data-id="${esc(o.customerId)}">${a ? 'לאזור אין ימים' : 'אין אזור'}</button>`}</div>` }).join('')}</div>` : '<p class="mute" style="margin:0">כל ההזמנות הפתוחות משובצות.</p>'}</div>
    <div class="card"><h2 style="margin-bottom:8px">חביות אצל לקוחות</h2>${held.length ? `<div class="list">${held.map(([c, v]) => { const dd = v.since ? days(v.since, today) : 0; return `<div class="li"><div class="grow"><b>${esc(custName(c))}</b> <span class="small mute">${esc(areaName(custArea(S.customers[c])))}</span><div class="small ${dd > hold ? 'neg' : 'mute'}">${v.since ? `הוותיקה שם ${dd} ימים, מ־${dHe(v.since)}` : ''}</div></div><b class="t">${nf0.format(v.n)}</b><button class="btn sm" data-act="kegret" data-id="${esc(c)}">איסוף</button></div>` }).join('')}</div>` : '<p class="mute" style="margin:0">אין חביות אצל לקוחות.</p>'}</div>
   </div></div>
@@ -332,8 +335,72 @@ function invStatus(no) {
   return `${esc(no)} <span class="pill ${days(d.date, S.today) > 45 ? 'bad' : 'warn'}">פתוחה ${money(+d.opened)}</span>`
 }
 
+/* ---------- the shared calendar (MEZEG+Shitta): read only, from its secret iCal address ---------- */
+let CAL = null, CALERR = '', CALBUSY = false
+async function loadCal(force) {
+  if (CALBUSY) return; CALBUSY = true; CALERR = ''
+  try { CAL = await api('calendar' + (force ? '?force=1' : '')); if (force) toast('היומן עודכן') }
+  catch (e) { if (!e.quiet) CALERR = e.msg || 'היומן לא נטען' }
+  finally { CALBUSY = false; draw(); paintM() }
+}
+// The kind of an event comes from its title, in this order (a delivery that mentions kegs is still a delivery).
+const CK = [['delivery', 'משלוח', /משלוח|הובלה|אספקה/], ['brew', 'בישול', /בישול/], ['pack', 'ביקבוק ואריזה', /בי?קבוק|אריזה|מילוי|כבישה/], ['ferment', 'בתסיסה', /קולד|קראש|דריי|העברה|dry hop|cold crash/i], ['kegs', 'שטיפת חביות', /שטיפ/], ['event', 'אירוע', /אירוע|מזג|חתונה|יום הולדת|סדנ/], ['pub', 'פאב', /פאב|הופעה/]]
+const CKN = Object.fromEntries([...CK.map(([k, l]) => [k, l]), ['other', 'אחר']])
+const calKind = t => (CK.find(([, , re]) => re.test(t)) || ['other'])[0]
+// A customer is found in a title by the names written in the customer card ("איך כתוב ביומן"), or else by the words of its name.
+const CSTOP = new Set(['בעמ', 'בע״מ', 'בע"מ', 'בית', 'בירה', 'קיבוץ', 'עמותת', 'עמותה', 'חברת', 'מסעדת', 'בר', 'פאב', 'ltd'])
+const nrm = s => String(s || '').replace(/[׳״"'`.,:;!?()\-–]/g, ' ').replace(/[אוי]/g, '').replace(/\s+/g, ' ').trim()
+function calTokens() {
+  return Object.entries(S.customers || {}).map(([id, c]) => {
+    let t = String(c.calNames || '').split(/[,،]/).map(x => x.trim()).filter(Boolean)
+    if (!t.length) t = String(c.name || '').split(/\s+/).filter(w => w.length >= 3 && !CSTOP.has(w) && !/^\d+$/.test(w))
+    return [id, t.map(nrm).filter(x => x.length >= 2)]
+  })
+}
+function calEvents() {
+  if (!CAL || !CAL.events) return []
+  const toks = calTokens()
+  return CAL.events.map(e => { const T = ' ' + nrm(e.title) + ' ', hit = toks.find(([, ts]) => ts.some(t => T.includes(' ' + t + ' '))); return { ...e, kind: calKind(e.title), cid: hit ? hit[0] : '' } })
+}
+const evOn = (evs, d) => evs.filter(e => e.date <= d && e.end >= d)
+const evTime = e => (e.allDay ? 'כל היום' : e.time + (e.endTime && e.endTime !== e.time ? '–' + e.endTime : ''))
+const evChip = e => `<button class="ev k-${e.kind}" data-act="calev" data-id="${esc(e.id)}"><span class="t small">${e.allDay ? '' : esc(e.time)}</span> ${esc(e.title)}</button>`
+const calNote = () => {
+  if (!S.calendar || !S.calendar.configured) return ''
+  if (CALERR) return `<div class="note"><span><b>היומן לא נטען:</b> ${esc(CALERR)}</span><span class="sp"></span><button class="btn sm" data-act="calreload">שוב</button></div>`
+  return ''
+}
+// Deliveries written in the calendar for a customer who has no open order for that day.
+function calMissing() {
+  const today = S.today, end = addDays(today, 14), orders = Object.values(S.orders || {})
+  return calEvents().filter(e => e.kind === 'delivery' && e.date >= today && e.date <= end).map(e => ({ e, has: e.cid && orders.some(o => o.customerId === e.cid && o.status !== 'cancelled' && o.due === e.date) })).filter(x => !x.has)
+}
+function vCalendar() {
+  if (!S.calendar || !S.calendar.configured) return `<div class="hd"><h1>יומן</h1></div><div class="card" style="max-width:720px"><h2 style="margin-bottom:8px">היומן עוד לא מחובר</h2><p>כשמחברים את היומן המשותף (MEZEG+Shitta), האפליקציה קוראת ממנו את הבישולים, הביקבוקים, המשלוחים, האירועים וערבי הפאב, ומציגה אותם כאן, בדף הבית ובמשלוחים.</p>${ME().role === 'owner' ? '<a class="btn y" href="#settings">לחיבור בהגדרות</a>' : '<p class="mute" style="margin:0">את החיבור עושה בן בהגדרות.</p>'}</div>`
+  const off = +SEL.cw || 0, start = addDays(addDays(S.today, -dow(S.today)), 14 * off), evsAll = calEvents(), hide = SEL.ckh || {}
+  const evs = evsAll.filter(e => !hide[e.kind]), days = Array.from({ length: 14 }, (_, i) => addDays(start, i)), end = days[13]
+  const inRange = evsAll.filter(e => e.end >= start && e.date <= end), cnt = k => inRange.filter(e => e.kind === k).length
+  const when = CAL && CAL.at ? new Date(CAL.at) : null
+  const cell = d => { const es = evOn(evs, d); return `<div class="cday${d === S.today ? ' today' : ''}${d < S.today ? ' past' : ''}${dow(d) === 6 ? ' sat' : ''}${es.length ? '' : ' empty'}"><h3><span>${DOW[dow(d)]}</span><span class="t mute">${+d.slice(8)}.${+d.slice(5, 7)}</span>${d === S.today ? '<span class="pill ok" style="font-size:11px;padding:0 6px">היום</span>' : ''}</h3>${es.map(evChip).join('')}</div>` }
+  return `<div class="hd"><h1>יומן</h1><span class="sp"></span><div class="mnav"><button class="btn sm" data-act="cwk" data-id="-1" aria-label="השבועיים הקודמים">→</button><b>${+start.slice(8)}.${+start.slice(5, 7)}–${+end.slice(8)}.${+end.slice(5, 7)}</b><button class="btn sm" data-act="cwk" data-id="1" aria-label="השבועיים הבאים">←</button></div>${off ? '<button class="btn sm" data-act="cwk" data-id="0">היום</button>' : ''}<button class="btn sm" data-act="calreload">רענון מהיומן</button></div>
+  ${calNote()}<p class="small mute" style="margin-top:-6px">מהיומן ${esc((CAL && CAL.name) || S.calendar.name || '')}${when ? ` · עודכן ב־${when.getHours()}:${String(when.getMinutes()).padStart(2, '0')}` : ''}. האפליקציה רק קוראת: משנים ומוסיפים אירועים ביומן עצמו.</p>
+  <div class="tabs">${[...CK.map(([k]) => k), 'other'].map(k => `<button class="btn sm kbtn k-${k}${hide[k] ? '' : ' on'}" data-act="ckt" data-id="${k}"><i></i>${esc(CKN[k])} <span class="small">${cnt(k)}</span></button>`).join('')}</div>
+  ${!CAL ? `<div class="note">${CALBUSY ? 'טוען את היומן…' : ''}</div>` : `<div class="calgrid">${days.slice(0, 7).map(cell).join('')}</div><div class="calgrid" style="margin-top:6px">${days.slice(7).map(cell).join('')}</div>`}
+  <p class="small mute">הסוג נקבע לפי המילים בכותרת: בישול, בקבוק או ביקבוק, קולד קראש או דריי הופ, שטיפה, משלוח, אירוע או מזג, פאב או הופעה. לקוח מזוהה לפי השם שלו בכותרת. אפשר לכתוב בכרטיס הלקוח איך הוא מופיע ביומן.</p>`
+}
+function calEvModal(id) {
+  openM(() => {
+    const e = calEvents().find(x => x.id === id); if (!e) return '<h2>האירוע לא נמצא</h2><p class="mute">אולי הוא נמחק או זז ביומן.</p>'
+    const c = e.cid && S.customers[e.cid], ords = e.cid ? Object.entries(S.orders || {}).filter(([, o]) => o.customerId === e.cid && o.due === e.date && o.status !== 'cancelled') : []
+    return `<h2>${esc(e.title)}</h2><p class="mute" style="margin:4px 0 12px">${esc(dayLbl(e.date))}${e.end !== e.date ? ' עד ' + esc(dayLbl(e.end)) : ''} · ${esc(evTime(e))}</p>
+    <div class="hd" style="margin-bottom:10px"><span class="pill kpill k-${e.kind}">${esc(CKN[e.kind])}</span>${c ? `<button class="btn sm" data-act="cust" data-id="${esc(e.cid)}">${esc(c.name)}</button>` : '<span class="small mute">לא זוהה לקוח בכותרת</span>'}</div>
+    ${e.loc ? `<p style="margin:0 0 8px"><a href="${waze(e.loc)}" target="_blank" rel="noopener">${esc(e.loc)}</a></p>` : ''}${e.desc ? `<div class="card sand txt" style="padding:10px 12px;margin-bottom:10px">${esc(e.desc)}</div>` : ''}
+    ${e.kind === 'delivery' && c ? (ords.length ? `<p style="margin:0">יש הזמנה לאותו יום: ${ords.map(([oid, o]) => `<button class="linkbtn" data-act="order" data-id="${esc(oid)}">הזמנה ${o.no}</button>`).join(', ')}</p>` : `<p style="margin:0 0 8px">אין הזמנה של ${esc(c.name)} ליום הזה.</p><button class="btn y" data-act="calorder" data-id="${esc(e.cid)}" data-d="${e.date}">הזמנה חדשה ליום הזה</button>`) : ''}`
+  })
+}
+
 /* ---------- drawing ---------- */
-const TABS = [['home', 'בית'], ['orders', 'הזמנות'], ['delivery', 'משלוחים'], ['customers', 'לקוחות'], ['suppliers', 'ספקים'], ['stock', 'מוצרים ומלאי'], ['money', 'כספים'], ['settings', 'הגדרות']]
+const TABS = [['home', 'בית'], ['orders', 'הזמנות'], ['delivery', 'משלוחים'], ['calendar', 'יומן'], ['customers', 'לקוחות'], ['suppliers', 'ספקים'], ['stock', 'מוצרים ומלאי'], ['money', 'כספים'], ['settings', 'הגדרות']]
 function draw() {
   const app = $('#app')
   if (NEED === 'login' || NEED === 'setup') { $('#nav').innerHTML = ''; $('#who').innerHTML = ''; app.innerHTML = `<div class="wrap">${NEED === 'setup' ? vSetup() : vLogin()}</div>`; return }
@@ -342,7 +409,7 @@ function draw() {
   if (!tabs.some(([k]) => k === view)) view = 'home'
   $('#nav').innerHTML = tabs.map(([k, l]) => `<a href="#${k}"${k === view ? ' aria-current="page"' : ''}>${l}</a>`).join('')
   $('#who').innerHTML = `<span class="who-n">${esc(ME().name || '')}</span><button data-act="logout">יציאה</button>`
-  const V = { home: vHome, orders: vOrders, delivery: vDelivery, customers: vCustomers, suppliers: vSuppliers, stock: vStock, money: vMoney, settings: vSettings }[view]
+  const V = { home: vHome, orders: vOrders, delivery: vDelivery, calendar: vCalendar, customers: vCustomers, suppliers: vSuppliers, stock: vStock, money: vMoney, settings: vSettings }[view]
   app.innerHTML = `<div class="wrap">${V()}</div>`
 }
 function vLogin() { return `<div class="auth"><form class="card authcard stack-f" data-form="login"><h1>כניסה</h1><p class="mute" style="margin:0">ניהול מבשלת שיטה: הזמנות, לקוחות, מלאי וכספים.</p><label>מספר טלפון<input name="phone" type="tel" inputmode="tel" autocomplete="tel" dir="ltr" required></label><label>סיסמה<input name="password" type="password" autocomplete="current-password" dir="ltr" required></label><button class="btn y big">כניסה</button></form></div>` }
@@ -367,6 +434,7 @@ function vHome() {
   const RB = buildRuns(), hold = DL().holdDays || 30, wk = RB.runs.filter(r => !r.done && r.date >= today && r.date <= addDays(today, 6))
   for (const r of RB.runs.filter(x => x.over && !x.done && x.date >= today && x.date <= addDays(today, 7))) al.push(`<div class="alert"><span class="pill bad">רכב</span><div class="grow click" data-act="run" data-id="${esc(r.key)}">הסבב של ${esc(runTitle(r))} חורג מהרכב: ${r.peak} חביות בשיא, והרכב לוקח ${r.truck}</div></div>`)
   for (const r of RB.runs.filter(x => x.late)) al.push(`<div class="alert"><span class="pill bad">סבב</span><div class="grow click" data-act="run" data-id="${esc(r.key)}">הסבב של ${esc(runTitle(r))} עבר ויש בו תחנות שלא סומנו "נמסרה"</div></div>`)
+  if (CAL) { const cm = calMissing().filter(x => x.e.date <= addDays(today, 7)); if (cm.length) al.push(`<div class="alert"><span class="pill warn">יומן</span><div class="grow">${cm.length === 1 ? 'משלוח אחד ביומן' : cm.length + ' משלוחים ביומן'} בשבוע הקרוב בלי הזמנה באפליקציה: ${esc(cm.slice(0, 3).map(x => x.e.title).join(', '))}. <a href="#delivery">למשלוחים</a></div></div>`) }
   if (RB.un.length) al.push(`<div class="alert"><span class="pill warn">שיבוץ</span><div class="grow">${RB.un.length === 1 ? 'הזמנה פתוחה אחת' : RB.un.length + ' הזמנות פתוחות'} בלי תאריך אספקה. <a href="#delivery">למשלוחים</a></div></div>`)
   for (const [c, v] of Object.entries(RB.L)) if (v.n > 0 && v.since && days(v.since, today) > hold) al.push(`<div class="alert"><span class="pill warn">חביות</span><div class="grow">${nf0.format(v.n)} חביות אצל <b>${esc(custName(c))}</b>, הוותיקה שם ${days(v.since, today)} ימים <button class="linkbtn" data-act="kegret" data-id="${esc(c)}">איסוף</button></div></div>`)
   let money = ''
@@ -378,12 +446,13 @@ function vHome() {
   }
   return `<div class="hd"><h1>שלום${ME().name ? ', ' + esc(String(ME().name).split(' ')[0]) : ''}</h1><span class="sp"></span><button class="btn y" data-act="order">הזמנה חדשה</button></div>${finNote()}${money}
   <div class="g2"><div class="card"><h2 style="margin-bottom:8px">מה דורש תשומת לב</h2>${al.join('') || '<p class="mute" style="margin:0">הכול בסדר. אין הזמנות באיחור ואין מוצר שחסר.</p>'}</div>
+  <div class="stack-f">${S.calendar && S.calendar.configured ? (() => { const evs = calEvents(), t = evOn(evs, today), m = evOn(evs, addDays(today, 1)); return `<div class="card"><div class="hd" style="margin-bottom:6px"><h2>ביומן</h2><span class="sp"></span><a class="small" href="#calendar">לכל היומן</a></div>${!CAL ? `<p class="mute" style="margin:0">${CALERR ? esc(CALERR) : 'טוען…'}</p>` : `<div class="small mute" style="margin-bottom:4px">היום</div><div class="stack-f" style="gap:4px">${t.map(evChip).join('') || '<span class="small mute">אין אירועים</span>'}</div><div class="small mute" style="margin:10px 0 4px">מחר</div><div class="stack-f" style="gap:4px">${m.map(evChip).join('') || '<span class="small mute">אין אירועים</span>'}</div>`}</div>` })() : ''}
   <div class="card"><h2 style="margin-bottom:8px">בקצרה</h2><div class="list">
    <div class="li"><span class="grow">הזמנות פתוחות</span><b>${orders.length}</b></div>
    <div class="li"><span class="grow">יוצאות ב־3 הימים הקרובים</span><b>${soon.length}</b></div>
    <div class="li click" data-act="go" data-id="delivery"><span class="grow">סבבי משלוח השבוע</span><b>${wk.length}</b></div>
    <div class="li"><span class="grow">חביות אצל לקוחות</span><b>${nf0.format(kegs)}</b></div>
-   <div class="li"><span class="grow">לקוחות</span><b>${Object.keys(S.customers || {}).length}</b></div></div></div></div>`
+   <div class="li"><span class="grow">לקוחות</span><b>${Object.keys(S.customers || {}).length}</b></div></div></div></div></div>`
 }
 const money_ = v => money(v)
 
@@ -457,6 +526,9 @@ function vSettings() {
   ${own ? `<form class="card stack-f" data-form="morning"><h2>חיבור למורנינג</h2><p style="margin:0">${S.morning.configured ? `<span class="pill ok">מחובר</span> מפתח ${esc(S.morning.id)}. אפשר להחליף מפתח כאן.` : 'כדי שהכספים, הלקוחות והספקים יגיעו ממורנינג, יוצרים מפתח API במורנינג ומדביקים כאן את המזהה ואת הסוד.'}</p>
    <label>מזהה המפתח (ID)<input name="morningId" dir="ltr" autocomplete="off" required></label><label>הסוד (Secret)<input name="morningSecret" type="password" dir="ltr" autocomplete="off" required></label>
    <div><button class="btn y">שמירה ובדיקה</button></div><p class="small mute" style="margin:0">המפתח נשמר בשרת של האפליקציה ולא מוצג שוב. רק אתה יכול לשנות אותו.</p></form>
+  <form class="card stack-f" data-form="calendar"><h2>חיבור ליומן Google</h2>${S.calendar && S.calendar.configured ? `<p style="margin:0"><span class="pill ok">מחובר</span> ${esc(S.calendar.name || 'יומן')}. האפליקציה קוראת ממנו כל 10 דקות. <button type="button" class="linkbtn" data-act="caloff" style="min-height:0">ניתוק</button></p>` : `<p style="margin:0">האפליקציה קוראת את היומן המשותף דרך "הכתובת הסודית בפורמט iCal" שלו:</p><ol class="small" style="margin:0;padding-inline-start:20px"><li>ביומן Google במחשב, מחוברים כ־office.mezeg@gmail.com.</li><li>ליד היומן MEZEG+Shitta: שלוש הנקודות ← "הגדרות ושיתוף".</li><li>בחלק "שילוב היומן": מעתיקים את "כתובת סודית בפורמט iCal".</li><li>מדביקים כאן ושומרים.</li></ol>`}
+   <label>${S.calendar && S.calendar.configured ? 'החלפת הכתובת' : 'הכתובת הסודית בפורמט iCal'}<input name="url" type="url" dir="ltr" autocomplete="off" placeholder="https://calendar.google.com/calendar/ical/…/basic.ics" required></label>
+   <div><button class="btn y">שמירה ובדיקה</button></div><p class="small mute" style="margin:0">הכתובת נשמרת בשרת של האפליקציה ולא מוצגת שוב. מי שמחזיק אותה יכול לקרוא את היומן, אז לא שולחים אותה לאף אחד.</p></form>
   <form class="card stack-f" data-form="settings"><h2>מחירים וחישובים</h2><div class="f2"><label>מחיר סיטונאי לליטר (₪)<input name="listPrice" type="number" step="0.5" value="${esc(S.settings.listPrice || 18)}"></label><label>ליטרים בחבית<input name="kegLiters" type="number" value="${esc(S.settings.kegLiters || 20)}"></label><label>מע״מ (%)<input name="vatRate" type="number" value="${esc(S.settings.vatRate || 18)}"></label></div><div><button class="btn">שמירה</button></div></form>` : ''}
   <form class="card stack-f" data-form="password"><h2>הסיסמה שלי</h2><label>הסיסמה הנוכחית<input name="old" type="password" autocomplete="current-password" dir="ltr" required></label><label>סיסמה חדשה, לפחות 6 תווים<input name="password" type="password" autocomplete="new-password" dir="ltr" required minlength="6"></label><div><button class="btn">החלפה</button></div></form></div>
   ${own ? `<div class="card"><div class="hd"><h2>מי נכנס למערכת</h2><span class="sp"></span><button class="btn sm y" data-act="user">משתמש חדש</button></div><div class="list">${S.users.map(u => `<div class="li click" data-act="user" data-id="${esc(u.id)}"><div class="grow"><b>${esc(u.name)}</b> <span class="small mute t">${esc(u.phone)}</span><div class="small mute">${u.role === 'owner' ? 'בעלים, רואה הכול' : (u.finance ? 'רואה הכול, כולל כספים' : 'רואה הכול חוץ מכספים')}</div></div>${u.active ? '' : '<span class="pill bad">מנותק</span>'}</div>`).join('')}</div><p class="small mute">כל אחד נכנס עם הטלפון שלו וסיסמה. את הסיסמה הראשונה אתה קובע, והוא יכול להחליף אותה בהגדרות.</p></div>` : '<div class="card"><h2>מה אפשר לשנות כאן</h2><p style="margin:0">החיבור למורנינג, המחירים והמשתמשים בידי בן.</p></div>'}</div>`
@@ -488,7 +560,7 @@ function orderModal(id) {
     const invs = F && c ? (F.income || []).filter(d => [300, 305, 320].includes(+d.type) && (c.morningId ? d.clientId === c.morningId : d.client === c.name)).sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 15) : []
     const tot = sum(OL, l => l.qty * l.price), vr = +(S.settings.vatRate || 18) / 100, ca = custArea(c), nd = c ? nextDelivery(ca, addDays(S.today, 1)) : ''
     return `<h2>${o ? 'הזמנה ' + o.no : 'הזמנה חדשה'}</h2><form class="stack-f" data-form="order" data-id="${esc(id || '')}" style="margin-top:14px">
-    <div class="f2"><label>לקוח${cs.length ? sel('customerId', [['', 'בחירה…'], ...cs.map(([k, x]) => [k, x.name])], cid) : '<div class="small">עוד אין לקוחות. <button type="button" class="linkbtn" data-act="cust">הוספת לקוח</button></div>'}</label><label>תאריך הזמנה<input type="date" name="date" value="${esc(o ? o.date : S.today)}"></label><label>תאריך אספקה<input type="date" name="due" value="${esc(o ? o.due : nd)}"></label><label>הגיעה דרך${sel('source', ['טלפון', 'וואטסאפ', 'מייל', 'פגישה', 'אחר'], o ? o.source : 'וואטסאפ')}</label></div>
+    <div class="f2"><label>לקוח${cs.length ? sel('customerId', [['', 'בחירה…'], ...cs.map(([k, x]) => [k, x.name])], cid) : '<div class="small">עוד אין לקוחות. <button type="button" class="linkbtn" data-act="cust">הוספת לקוח</button></div>'}</label><label>תאריך הזמנה<input type="date" name="date" value="${esc(o ? o.date : S.today)}"></label><label>תאריך אספקה<input type="date" name="due" value="${esc(o ? o.due : (SEL.newDue || nd))}"></label><label>הגיעה דרך${sel('source', ['טלפון', 'וואטסאפ', 'מייל', 'פגישה', 'אחר'], o ? o.source : 'וואטסאפ')}</label></div>
     ${c ? `<p class="small mute" style="margin:-4px 0 0">${ca ? (nd ? `יום המשלוח הקרוב של ${esc(areaName(ca))}: <b>${esc(dayLbl(nd))}</b> <button type="button" class="linkbtn" data-act="setdue" data-id="${nd}" style="min-height:0">קביעה</button>` : `לאזור ${esc(areaName(ca))} עוד לא נקבעו ימי משלוח.`) : `ללקוח אין אזור משלוח, ולכן אין יום משלוח קבוע. <button type="button" class="linkbtn" data-act="cust" data-id="${esc(cid)}" style="min-height:0">שיוך לאזור</button>`}</p>` : ''}
     <div class="scroll"><table class="t2 lines"><thead><tr><th>מוצר</th><th class="n">כמות</th><th class="n">מחיר ליחידה</th><th class="n">סה״כ</th><th></th></tr></thead><tbody data-nokeep>${OL.map((l, i) => { const st = l.productId && stock[l.productId]; return `<tr><td><select name="lp" data-i="${i}"><option value="">בחירה או טקסט חופשי…</option>${ps.map(([k, p]) => `<option value="${esc(k)}"${k === l.productId ? ' selected' : ''}>${esc(prodName(p))}</option>`).join('')}</select>${l.productId ? (st ? `<div class="small ${st.free - (o && OPEN.includes(o.status) ? 0 : l.qty) < 0 ? 'neg' : 'mute'}">פנוי במלאי: ${nf0.format(st.free + (o && OPEN.includes(o.status) && o.lines.find(x => x.productId === l.productId) ? +(o.lines.find(x => x.productId === l.productId).qty) : 0))}</div>` : '') : `<input name="ld" data-i="${i}" value="${esc(l.desc || '')}" placeholder="תיאור, למשל אירוע או ייצור ללקוח" style="margin-top:4px">`}</td><td><input name="lq" data-i="${i}" type="number" min="0" step="1" value="${esc(l.qty)}" style="width:80px"></td><td><input name="lr" data-i="${i}" type="number" min="0" step="0.01" value="${esc(l.price)}" style="width:100px"></td><td class="n">${money(l.qty * l.price)}</td><td><button type="button" class="linkbtn" data-act="ldel" data-id="${i}" aria-label="הסרת שורה">×</button></td></tr>` }).join('')}</tbody><tfoot><tr><td><button type="button" class="linkbtn" data-act="ladd">+ שורה</button></td><td></td><td class="n">בלי מע״מ</td><td class="n">${money(tot)}</td><td></td></tr><tr><td></td><td></td><td class="n">כולל מע״מ</td><td class="n">${money(tot * (1 + vr))}</td><td></td></tr></tfoot></table></div>
     <div class="f2"><label>מצב${sel('status', Object.entries(ST).map(([k, v]) => [k, v[0]]), o ? o.status : 'received')}</label><label>חביות שיצאו<input type="number" name="kegsOut" min="0" value="${esc(o ? o.kegsOut || '' : '')}"></label><label>חביות ריקות שחזרו<input type="number" name="kegsBack" min="0" value="${esc(o ? o.kegsBack || '' : '')}"></label><label>מספר חשבונית במורנינג<input name="invoiceNo" list="invs" dir="ltr" value="${esc(o ? o.invoiceNo : '')}"></label></div>
@@ -509,10 +581,11 @@ function custModal(id) {
     return `<h2>${c ? esc(c.name) : 'לקוח חדש'}</h2><form class="stack-f" data-form="cust" data-id="${esc(id || '')}" style="margin-top:14px">
     <div class="f2"><label>שם<input name="name" value="${esc(c ? c.name : '')}" required maxlength="120"></label><label>סוג${sel('type', ['שיטה', 'פרייבט לייבל', 'מזג', 'אחר'], c ? c.type : 'שיטה')}</label><label>איש קשר<input name="contact" value="${esc(c ? c.contact : '')}"></label><label>טלפון<input name="phone" type="tel" dir="ltr" value="${esc(c ? c.phone : '')}"></label></div>
     <div class="f2"><label>כתובת<input name="address" value="${esc(c ? c.address : '')}"></label><label>אזור משלוח${areaList().length ? sel('areaId', [['', 'בלי אזור'], ...areaList().map(([k, a]) => [k, a.name + ' · ' + areaDays(a)])], c ? custArea(c) : '') : `<div class="small" style="margin-top:8px">עוד אין אזורים. <button type="button" class="linkbtn" data-act="areas" style="min-height:0">הגדרת אזורים</button></div>`}${c && !custArea(c) && c.area ? `<span class="small">היה כתוב: ${esc(c.area)}</span>` : ''}</label><label>שעות קבלת סחורה<input name="days" value="${esc(c ? c.days : '')}" placeholder="למשל עד 12:00"></label><label>תנאי תשלום${sel('terms', ['', 'מזומן', 'שוטף', 'שוטף+30', 'שוטף+60', 'מקדמה'], c ? c.terms : '')}</label></div>
-    <label>מייל<input name="email" type="email" dir="ltr" value="${esc(c ? c.email : '')}"></label><label>הערות<textarea name="notes">${esc(c ? c.notes : '')}</textarea></label>
+    <div class="f2"><label>מייל<input name="email" type="email" dir="ltr" value="${esc(c ? c.email : '')}"></label><label>איך כתוב ביומן<input name="calNames" value="${esc(c ? c.calNames || '' : '')}" placeholder="למשל מצוקי, דרגות"></label></div><label>הערות<textarea name="notes">${esc(c ? c.notes : '')}</textarea></label>
     <div class="hd"><button class="btn y">שמירה</button>${c && c.morningId ? '<span class="small mute">מחובר ללקוח במורנינג</span>' : ''}</div></form>
     ${c ? `<div class="sec"><div class="kpis two">${kpi('חביות אצלו', nf0.format(k))}${kpi('חוב פתוח', F ? money(custDebt(c)) : '…', 'כולל מע״מ, ממורנינג')}</div>
     ${docs.length ? `<h2 style="margin-bottom:8px">חשבוניות פתוחות</h2><div class="list">${docs.map(d => `<div class="li"><span class="grow">${esc(d.typeName)} ${esc(d.number)} · ${dHe(d.date)}</span>${money(d.opened)}</div>`).join('')}</div>` : ''}
+    ${CAL ? (() => { const ev = calEvents().filter(e => e.cid === id && e.end >= S.today).slice(0, 8); return ev.length ? `<h2 style="margin:14px 0 8px">ביומן</h2><div class="stack-f" style="gap:4px">${ev.map(e => `<div class="hd" style="margin:0;gap:8px"><span class="small t" style="min-width:64px">${esc(dayLbl(e.date))}</span>${evChip(e)}</div>`).join('')}</div>` : '' })() : ''}
     <h2 style="margin:14px 0 8px">הזמנות</h2>${hist.length ? `<div class="list">${hist.map(([oid, o]) => `<div class="li click" data-act="order" data-id="${esc(oid)}"><span class="grow">${o.no} · ${dHe(o.date)} · ${money(orderTotal(o))}</span>${stPill(o.status)}</div>`).join('')}</div>` : '<p class="mute">עוד אין הזמנות.</p>'}
     <div style="margin-top:12px"><button class="btn" data-act="ordfor" data-id="${esc(id)}">הזמנה חדשה ללקוח הזה</button></div></div>` : ''}`
   })
@@ -570,6 +643,11 @@ const A = {
   sync: async (id, b) => { const j = await call('sync', {}, '', b); if (j) toast(`עודכן ממורנינג: ${j.customers} לקוחות (${j.newCustomers} חדשים), ${j.suppliers} ספקים (${j.newSuppliers} חדשים)`) },
   ladd: () => { readLines(); OL.push({ productId: '', qty: 1, price: 0 }); paintM() },
   go: (v) => { location.hash = v },
+  calev: (id) => calEvModal(id), calreload: () => loadCal(true),
+  cwk: (n) => { SEL.cw = +n === 0 ? 0 : (+SEL.cw || 0) + +n; draw() },
+  ckt: (k) => { SEL.ckh = { ...(SEL.ckh || {}), [k]: !(SEL.ckh || {})[k] }; draw() },
+  calorder: (cid, b) => { closeAll(); SEL.newCust = cid; SEL.newDue = b.dataset.d; orderModal(null); SEL.newCust = ''; SEL.newDue = ''; const cs = document.querySelector('#mbody [name=customerId]'); if (cs) cs.value = cid },
+  caloff: async (x, b) => { if (!armed(b)) return; const j = await call('calendar', { clear: true }, 'היומן נותק', b); if (j) CAL = null },
   run: (k) => runModal(k), areas: () => areasModal(), confirm: (id) => confirmModal(id),
   deliv: (c, b) => delivModal(b.dataset.k, c), kegret: (c, b) => kegModal(c, b.dataset.k || ''),
   setdue: (d) => { const el = document.querySelector('#mbody form[data-form=order] [name=due]'); if (el) el.value = d },
@@ -614,7 +692,7 @@ const FORMS = {
   deliv: async (fd, f, b) => { const r = buildRuns().runs.find(x => x.key === f.dataset.k), s = r && r.stops.find(x => x.c === f.dataset.c); if (!s) return; const ko = {}; for (const [oid] of s.open) ko[oid] = fd.get('ko_' + oid); const j = await call('deliver', { orderIds: s.open.map(([oid]) => oid), kegsOut: ko, kegsBack: fd.get('back'), date: fd.get('date') }, 'סומן: נמסרה', b); if (j) closeM() },
   keg: async (fd, f, b) => { const j = await call('keg', { customerId: f.dataset.c, back: fd.get('back'), at: fd.get('at'), note: fd.get('note'), runKey: f.dataset.k || '' }, 'האיסוף נרשם', b); if (j) closeM() },
   areas: async (fd, f, b) => { readAreas(); const j = await call('delivery', { areas: AR.filter(a => a.name.trim()), truckKegs: fd.get('truckKegs'), holdDays: fd.get('holdDays'), driver: fd.get('driver') }, 'האזורים נשמרו', b); if (j) { AR = areaList().map(([id, a]) => ({ id, name: a.name, days: (a.days || []).slice(), note: a.note || '' })); if (!AR.length) AR.push({ id: '', name: '', days: [], note: '' }); paintM() } },
-  cust: async (fd, f, b) => { const j = await call('customer', { id: f.dataset.id || undefined, ...Object.fromEntries(['name', 'type', 'contact', 'phone', 'address', 'areaId', 'days', 'terms', 'email', 'notes'].map(k => [k, fd.get(k) || ''])) }, 'הלקוח נשמר', b); if (j) { closeM(); if (M.length && !f.dataset.id) { SEL.newCust = j.id; paintM(); SEL.newCust = ''; const cs = document.querySelector('#mbody [name=customerId]'); if (cs) cs.value = j.id } } },
+  cust: async (fd, f, b) => { const j = await call('customer', { id: f.dataset.id || undefined, ...Object.fromEntries(['name', 'type', 'contact', 'phone', 'address', 'areaId', 'calNames', 'days', 'terms', 'email', 'notes'].map(k => [k, fd.get(k) || ''])) }, 'הלקוח נשמר', b); if (j) { closeM(); if (M.length && !f.dataset.id) { SEL.newCust = j.id; paintM(); SEL.newCust = ''; const cs = document.querySelector('#mbody [name=customerId]'); if (cs) cs.value = j.id } } },
   sup: async (fd, f, b) => { const j = await call('supplier', { id: f.dataset.id || undefined, ...Object.fromEntries(['name', 'kind', 'contact', 'phone', 'terms', 'method', 'email', 'notes'].map(k => [k, fd.get(k)])) }, 'הספק נשמר', b); if (j) closeM() },
   prod: async (fd, f, b) => { const j = await call('product', { id: f.dataset.id || undefined, ...Object.fromEntries(['beer', 'style', 'pack', 'line', 'liters', 'price', 'floor'].map(k => [k, fd.get(k)])), active: fd.get('active') !== '0' }, 'המוצר נשמר', b); if (j) closeM() },
   move: async (fd, f, b) => { const j = await call('stock', { kind: f.dataset.kind, productId: fd.get('productId'), qty: fd.get('qty'), at: fd.get('at'), note: fd.get('note') }, 'המלאי עודכן', b); if (j) closeM() },
@@ -624,6 +702,7 @@ const FORMS = {
   manual: async (fd, f, b) => { const j = await call('manual', { month: fd.get('month'), item: fd.get('item'), amount: fd.get('amount'), note: fd.get('note') }, 'העלות נוספה', b); if (j) await loadFin(false) },
   morning: async (fd, f, b) => { const j = await call('settings', { morningId: fd.get('morningId'), morningSecret: fd.get('morningSecret') }, 'מורנינג מחובר', b); if (j) { F = null; await loadFin(true) } },
   settings: async (fd, f, b) => { await call('settings', { listPrice: fd.get('listPrice'), kegLiters: fd.get('kegLiters'), vatRate: fd.get('vatRate') }, 'נשמר', b) },
+  calendar: async (fd, f, b) => { const j = await call('calendar', { url: fd.get('url') }, '', b); if (j) { f.reset(); CAL = null; toast(`היומן מחובר: ${j.name || 'יומן'}, ${j.upcoming} אירועים בחודשיים הקרובים`); loadCal(true) } },
   password: async (fd, f, b) => { try { b.setAttribute('aria-busy', 'true'); const j = await api('password', { old: fd.get('old'), password: fd.get('password') }); setTok(j.token); f.reset(); toast('הסיסמה הוחלפה') } catch (e) { toast(e.msg || 'לא הוחלפה') } finally { b.removeAttribute('aria-busy') } },
 }
 document.addEventListener('submit', e => {

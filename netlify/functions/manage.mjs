@@ -294,10 +294,120 @@ async function syncMorning() {
   return { customers: clients.length, suppliers: sups.length, newCustomers: nc, newSuppliers: ns }
 }
 
+
+/* ---------- the shared Google calendar (MEZEG+Shitta), read through its secret iCal address ---------- */
+// The address is a secret: anyone holding it can read the calendar. It stays on the server and is never sent back.
+const CAL_TTL = 10 * 60 * 1000
+const icsUnesc = s => String(s || '').replace(/\\n/gi, '\n').replace(/\\([,;\\])/g, '$1')
+const pad2 = n => String(n).padStart(2, '0')
+const ilParts = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+function icsTime(v, params) {
+  // returns { date: 'YYYY-MM-DD', time: 'HH:MM' or '' } in Israel time
+  const m = String(v || '').match(/^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})?(Z)?)?$/)
+  if (!m) return null
+  if (!m[4] || /VALUE=DATE(?!-)/.test(params || '')) return { date: `${m[1]}-${m[2]}-${m[3]}`, time: '' }
+  if (m[7]) {
+    const p = Object.fromEntries(ilParts.formatToParts(new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0)))).map(x => [x.type, x.value]))
+    return { date: `${p.year}-${p.month}-${p.day}`, time: `${p.hour}:${p.minute}` }
+  }
+  return { date: `${m[1]}-${m[2]}-${m[3]}`, time: `${m[4]}:${m[5]}` } // a wall time in the event's zone (Israel for this calendar)
+}
+const dAdd = (ds, n) => { const d = new Date(ds + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10) }
+const dDiff = (a, b) => Math.round((Date.parse(b + 'T12:00:00Z') - Date.parse(a + 'T12:00:00Z')) / 864e5)
+const WD = { SU: 0, MO: 1, TU: 2, WE: 3, TH: 4, FR: 5, SA: 6 }
+// Dates of a repeating event between from and to (inclusive), for the common rules: daily, weekly (with days), monthly, yearly.
+function expand(start, rule, from, to) {
+  const r = Object.fromEntries(String(rule).split(';').map(x => x.split('=')))
+  const iv = Math.max(1, +r.INTERVAL || 1), count = +r.COUNT || 0, until = r.UNTIL ? icsTime(r.UNTIL.replace(/Z$/, ''), '').date : '9999-12-31'
+  const out = []; let n = 0
+  const take = d => { n++; if (count && n > count) return false; if (d > until) return false; if (d >= from && d <= to) out.push(d); return true }
+  if (r.FREQ === 'DAILY') { for (let d = start; d <= to; d = dAdd(d, iv)) if (!take(d)) break }
+  else if (r.FREQ === 'WEEKLY') {
+    const days = r.BYDAY ? r.BYDAY.split(',').map(x => WD[x.slice(-2)]).filter(x => x != null).sort() : [new Date(start + 'T12:00:00Z').getUTCDay()]
+    const wk0 = dAdd(start, -new Date(start + 'T12:00:00Z').getUTCDay())
+    outer: for (let w = wk0; w <= to; w = dAdd(w, 7 * iv)) for (const k of days) { const d = dAdd(w, k); if (d < start) continue; if (d > to) break outer; if (!take(d)) break outer }
+  }
+  else if (r.FREQ === 'MONTHLY' || r.FREQ === 'YEARLY') {
+    const [y, m, dd] = start.split('-').map(Number), step = r.FREQ === 'MONTHLY' ? iv : 12 * iv
+    for (let i = 0; i < 600; i++) {
+      const t = new Date(Date.UTC(y, m - 1 + i * step, dd, 12)); if (t.getUTCDate() !== dd) continue
+      const d = t.toISOString().slice(0, 10); if (d > to) break; if (!take(d)) break
+    }
+  }
+  else take(start)
+  return out
+}
+function parseIcs(text, from, to) {
+  const lines = String(text).replace(/\r\n?/g, '\n').replace(/\n[ \t]/g, '').split('\n')
+  let name = '', cur = null; const evs = []
+  for (const ln of lines) {
+    if (ln === 'BEGIN:VEVENT') { cur = { ex: [] }; continue }
+    if (ln === 'END:VEVENT') { if (cur) evs.push(cur); cur = null; continue }
+    const i = ln.indexOf(':'); if (i < 0) continue
+    const head = ln.slice(0, i), val = ln.slice(i + 1), key = head.split(';')[0], params = head.slice(key.length)
+    if (!cur) { if (key === 'X-WR-CALNAME') name = icsUnesc(val); continue }
+    if (key === 'SUMMARY') cur.title = icsUnesc(val)
+    else if (key === 'DESCRIPTION') cur.desc = icsUnesc(val).replace(/<[^>]+>/g, ' ').slice(0, 400)
+    else if (key === 'LOCATION') cur.loc = icsUnesc(val).slice(0, 160)
+    else if (key === 'UID') cur.uid = val
+    else if (key === 'STATUS') cur.status = val
+    else if (key === 'RRULE') cur.rrule = val
+    else if (key === 'DTSTART') cur.s = icsTime(val, params)
+    else if (key === 'DTEND') cur.e = icsTime(val, params)
+    else if (key === 'RECURRENCE-ID') cur.rid = icsTime(val, params)
+    else if (key === 'EXDATE') for (const v of val.split(',')) { const t = icsTime(v, params); if (t) cur.ex.push(t.date) }
+  }
+  // instances changed on one date replace that date of their series
+  const moved = new Set(evs.filter(e => e.rid && e.uid).map(e => e.uid + '|' + e.rid.date))
+  const out = []
+  for (const e of evs) {
+    if (!e.s || e.status === 'CANCELLED' && !e.rid) continue
+    const allDay = !e.s.time, span = e.e ? Math.max(0, dDiff(e.s.date, e.e.date) - (allDay ? 1 : 0)) : 0
+    const dates = e.rrule && !e.rid ? expand(e.s.date, e.rrule, dAdd(from, -span), to).filter(d => !e.ex.includes(d) && !moved.has(e.uid + '|' + d)) : [e.s.date]
+    if (e.status === 'CANCELLED') continue
+    for (const d of dates) {
+      const end = dAdd(d, span)
+      if (end < from || d > to) continue
+      out.push({ id: (e.uid || '') + '|' + d, title: e.title || '(בלי כותרת)', date: d, end, time: e.s.time, endTime: e.e ? e.e.time : '', allDay, loc: e.loc || '', desc: e.desc || '' })
+    }
+  }
+  out.sort((a, b) => (a.date + (a.time || '00:00') < b.date + (b.time || '00:00') ? -1 : 1))
+  return { name, events: out }
+}
+async function fetchIcs(url) {
+  let r
+  try { r = await _fetch(url, { headers: { accept: 'text/calendar' } }) } catch (e) { bad('אין גישה לכתובת היומן. בודקים שהועתקה כולה') }
+  if (!r.ok) bad(r.status === 404 ? 'גוגל לא מכיר את הכתובת הזו. אולי היא אופסה, מעתיקים שוב מההגדרות של היומן' : 'היומן לא נפתח (שגיאה ' + r.status + ')')
+  const t = await r.text()
+  if (!/BEGIN:VCALENDAR/.test(t)) bad('הכתובת לא מחזירה יומן. צריך את "הכתובת הסודית בפורמט iCal"')
+  return t
+}
+async function saveCalendar(sess, b) {
+  if (b.clear) { await store().delete('sys/calendar').catch(() => {}); await store().delete('cache/calendar').catch(() => {}); return { ok: true } }
+  const url = clean(b.url, 600).replace(/^webcal:/i, 'https:')
+  if (!/^https:\/\/[^\s]+$/i.test(url)) bad('צריך כתובת שמתחילה ב־https')
+  const t = await fetchIcs(url), p = parseIcs(t, todayIL(), dAdd(todayIL(), 60))
+  await store().setJSON('sys/calendar', { url, name: p.name, at: Date.now() })
+  await store().delete('cache/calendar').catch(() => {})
+  return { name: p.name, upcoming: p.events.length }
+}
+async function calendar(sess, url) {
+  const cfg = await read('sys/calendar'); if (!cfg || !cfg.url) return { configured: false, events: [] }
+  const force = url.searchParams.get('force') === '1'
+  let c = await read('cache/calendar')
+  if (!c || force || Date.now() - c.at > CAL_TTL) {
+    const t = await fetchIcs(cfg.url), today = todayIL()
+    const p = parseIcs(t, dAdd(today, -45), dAdd(today, 120))
+    c = { at: Date.now(), name: p.name || cfg.name || '', events: p.events }
+    await store().setJSON('cache/calendar', c)
+  }
+  return { configured: true, at: c.at, name: c.name, events: c.events }
+}
+
 /* ---------- business data ---------- */
 async function state(sess) {
-  const keys = ['users', 'customers', 'suppliers', 'products', 'orders', 'stock', 'settings', 'sys/morning', 'delivery', 'runs', 'kegs']
-  const [users, customers, suppliers, products, orders, stock, settings, mcfg, delivery, runs, kegs] = (await Promise.all(keys.map(read))).map(x => x || {})
+  const keys = ['users', 'customers', 'suppliers', 'products', 'orders', 'stock', 'settings', 'sys/morning', 'delivery', 'runs', 'kegs', 'sys/calendar']
+  const [users, customers, suppliers, products, orders, stock, settings, mcfg, delivery, runs, kegs, calc] = (await Promise.all(keys.map(read))).map(x => x || {})
   return {
     me: sess, now: Date.now(), today: todayIL(),
     users: sess.role === 'owner' ? Object.entries(users).map(([id, u]) => pubUser(id, u)) : [],
@@ -305,6 +415,7 @@ async function state(sess) {
     delivery: { areas: delivery.areas || {}, truckKegs: delivery.truckKegs || 40, holdDays: delivery.holdDays || 30, driver: delivery.driver || '' },
     runs, kegs: kegs.moves || [],
     morning: { configured: !!(mcfg.id && mcfg.secret), id: mcfg.id ? String(mcfg.id).slice(0, 6) + '…' : '' },
+    calendar: { configured: !!(calc.url), name: calc.name || '' },
   }
 }
 const ORDER_ST = ['received', 'reserved', 'ready', 'scheduled', 'delivered', 'cancelled']
@@ -319,7 +430,7 @@ async function saveCustomer(sess, b) {
   const areaId = await areaIdOk(b.areaId)
   await mutate('customers', d => {
     const old = d[id] || {}
-    d[id] = { ...old, name, type: clean(b.type, 30) || 'שיטה', contact: clean(b.contact, 60), phone: clean(b.phone, 30), email: clean(b.email, 120), address: clean(b.address, 160), areaId, days: clean(b.days, 60), terms: clean(b.terms, 40), notes: clean(b.notes, 1000), active: b.active !== false }
+    d[id] = { ...old, name, type: clean(b.type, 30) || 'שיטה', contact: clean(b.contact, 60), phone: clean(b.phone, 30), email: clean(b.email, 120), address: clean(b.address, 160), areaId, calNames: clean(b.calNames, 100), days: clean(b.days, 60), terms: clean(b.terms, 40), notes: clean(b.notes, 1000), active: b.active !== false }
     delete d[id].area
     return d
   })
@@ -498,6 +609,7 @@ const ROUTES = {
   manual: { fn: finOnly(addManual) }, manualdel: { fn: finOnly(delFrom('fin/manual')) },
   liters: { fn: finOnly(setLiters) }, rate: { fn: finOnly(setRate) },
   settings: { owner: true, fn: saveSettings },
+  calendar: { owner: true, fn: saveCalendar },
   user: { owner: true, fn: saveUser },
   password: { fn: myPassword },
 }
@@ -514,6 +626,7 @@ export default async (req, context) => {
     if (!sess) return json({ error: 'צריך להתחבר מחדש' }, 401)
     if (req.method === 'GET' && path === 'state') return json(await state(sess))
     if (req.method === 'GET' && path === 'finance') return json(await finance(sess, url))
+    if (req.method === 'GET' && path === 'calendar') return json(await calendar(sess, url))
     const r = ROUTES[path]
     if (req.method !== 'POST' || !r) return json({ error: 'לא נמצא' }, 404)
     if (r.owner && sess.role !== 'owner') return json({ error: 'רק הבעלים יכול לעשות את זה' }, 403)
