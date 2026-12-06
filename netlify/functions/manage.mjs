@@ -296,24 +296,110 @@ async function syncMorning() {
 
 /* ---------- business data ---------- */
 async function state(sess) {
-  const keys = ['users', 'customers', 'suppliers', 'products', 'orders', 'stock', 'settings', 'sys/morning']
-  const [users, customers, suppliers, products, orders, stock, settings, mcfg] = (await Promise.all(keys.map(read))).map(x => x || {})
+  const keys = ['users', 'customers', 'suppliers', 'products', 'orders', 'stock', 'settings', 'sys/morning', 'delivery', 'runs', 'kegs']
+  const [users, customers, suppliers, products, orders, stock, settings, mcfg, delivery, runs, kegs] = (await Promise.all(keys.map(read))).map(x => x || {})
   return {
     me: sess, now: Date.now(), today: todayIL(),
     users: sess.role === 'owner' ? Object.entries(users).map(([id, u]) => pubUser(id, u)) : [],
     customers, suppliers, products, orders, stock: stock.moves || [], settings,
+    delivery: { areas: delivery.areas || {}, truckKegs: delivery.truckKegs || 40, holdDays: delivery.holdDays || 30, driver: delivery.driver || '' },
+    runs, kegs: kegs.moves || [],
     morning: { configured: !!(mcfg.id && mcfg.secret), id: mcfg.id ? String(mcfg.id).slice(0, 6) + '…' : '' },
   }
 }
 const ORDER_ST = ['received', 'reserved', 'ready', 'scheduled', 'delivered', 'cancelled']
+async function areaIdOk(v) {
+  const a = clean(v, 20); if (!a) return ''
+  const dl = (await read('delivery')) || {}
+  if (!(dl.areas || {})[a]) bad('האזור לא נמצא. מגדירים אזורים במשלוחים')
+  return a
+}
 async function saveCustomer(sess, b) {
   const id = clean(b.id, 20) || 'c' + rid(), name = clean(b.name, 120); if (!name) bad('חסר שם לקוח')
+  const areaId = await areaIdOk(b.areaId)
   await mutate('customers', d => {
     const old = d[id] || {}
-    d[id] = { ...old, name, type: clean(b.type, 30) || 'שיטה', contact: clean(b.contact, 60), phone: clean(b.phone, 30), email: clean(b.email, 120), address: clean(b.address, 160), area: clean(b.area, 40), days: clean(b.days, 60), terms: clean(b.terms, 40), notes: clean(b.notes, 1000), active: b.active !== false }
+    d[id] = { ...old, name, type: clean(b.type, 30) || 'שיטה', contact: clean(b.contact, 60), phone: clean(b.phone, 30), email: clean(b.email, 120), address: clean(b.address, 160), areaId, days: clean(b.days, 60), terms: clean(b.terms, 40), notes: clean(b.notes, 1000), active: b.active !== false }
+    delete d[id].area
     return d
   })
   return { id }
+}
+// Quick assignment from the areas screen: a customer's area and address only.
+async function custArea(sess, b) {
+  const id = clean(b.id, 20), areaId = await areaIdOk(b.areaId)
+  await mutate('customers', d => {
+    if (!d[id]) bad('הלקוח לא נמצא', 404)
+    d[id].areaId = areaId; delete d[id].area
+    if (b.address !== undefined) d[id].address = clean(b.address, 160)
+    return d
+  })
+}
+
+/* ---------- deliveries: areas with fixed days, runs per day and area, kegs out and back ---------- */
+// An order joins the run of its delivery date ("due") and its customer's area. A run is not stored as a list of
+// orders; only what people choose about it is kept: the driver, the order of the stops, pickup-only stops, a note.
+const runKeyOk = k => /^\d{4}-\d{2}-\d{2}\|[A-Za-z0-9]{0,20}$/.test(String(k || ''))
+async function saveDelivery(sess, b) {
+  const list = (Array.isArray(b.areas) ? b.areas : []).slice(0, 30)
+  const areas = {}
+  list.forEach((a, i) => {
+    const name = clean(a && a.name, 40); if (!name) return
+    const id = /^[A-Za-z0-9]{1,20}$/.test(String(a.id || '')) ? a.id : 'a' + rid()
+    const days = [...new Set((Array.isArray(a.days) ? a.days : []).map(Number).filter(n => Number.isInteger(n) && n >= 0 && n <= 6))].sort()
+    areas[id] = { name, days, note: clean(a.note, 120), ord: i }
+  })
+  const names = Object.values(areas).map(a => a.name)
+  if (new Set(names).size !== names.length) bad('יש שני אזורים עם אותו שם')
+  await mutate('delivery', d => ({ ...d, areas, truckKegs: Math.round(num(b.truckKegs, 1, 1000)) || 40, holdDays: Math.round(num(b.holdDays, 1, 365)) || 30, driver: clean(b.driver, 40) }))
+  // customers of an area that was removed are left without an area
+  await mutate('customers', d => { let ch = false; for (const c of Object.values(d)) if (c.areaId && !areas[c.areaId]) { c.areaId = ''; ch = true } return ch ? d : undefined })
+}
+async function saveRun(sess, b) {
+  const key = String(b.key || ''); if (!runKeyOk(key)) bad('סבב לא תקין')
+  const ids = v => [...new Set((Array.isArray(v) ? v : []).map(x => clean(x, 20)).filter(Boolean))].slice(0, 60)
+  await mutate('runs', d => {
+    const old = d[key] || {}
+    d[key] = { ...old, driver: b.driver !== undefined ? clean(b.driver, 40) : (old.driver || ''), stops: b.stops !== undefined ? ids(b.stops) : (old.stops || []), pickups: b.pickups !== undefined ? ids(b.pickups) : (old.pickups || []), note: b.note !== undefined ? clean(b.note, 300) : (old.note || ''), updatedAt: Date.now() }
+    return d
+  })
+}
+// One stop handed over: its orders become "delivered", with the kegs that left and the empties that came back.
+async function deliver(sess, b) {
+  const ids = [...new Set((Array.isArray(b.orderIds) ? b.orderIds : []).map(x => clean(x, 20)).filter(Boolean))].slice(0, 30)
+  if (!ids.length) bad('אין הזמנות לסמן')
+  const at = dOK(b.date) ? b.date : todayIL()
+  if (at > todayIL()) bad('אי אפשר לסמן מסירה בתאריך עתידי')
+  const back = Math.round(num(b.kegsBack, 0, 1e4)), out = b.kegsOut && typeof b.kegsOut === 'object' ? b.kegsOut : {}
+  const saved = {}
+  await mutate('orders', d => {
+    ids.forEach((id, i) => {
+      const o = d[id]; if (!o) bad('הזמנה לא נמצאה', 404)
+      if (o.status === 'cancelled') bad('הזמנה ' + o.no + ' בוטלה')
+      o.status = 'delivered'; o.deliveredAt = at; o.deliveredBy = sess.name; o.updatedAt = Date.now()
+      if (out[id] !== undefined) o.kegsOut = Math.round(num(out[id], 0, 1e4))
+      o.kegsBack = i === 0 ? back : 0
+      saved[id] = o
+    })
+    return d
+  })
+  await mutate('stock', d => {
+    const moves = (d.moves || []).filter(m => !ids.includes(m.orderId))
+    d.moves = moves.concat(...ids.map(id => stockMovesFor(saved[id], id)))
+    return d
+  })
+  return { delivered: ids.length }
+}
+// Empty kegs picked up without an order (a pickup-only stop), or a correction of kegs held by a customer.
+async function kegMove(sess, b) {
+  const customerId = clean(b.customerId, 20); if (!customerId) bad('צריך לקוח')
+  const back = Math.round(num(b.back, -1e4, 1e4)); if (!back) bad('צריך כמות חביות')
+  const at = dOK(b.at) ? b.at : todayIL()
+  await mutate('kegs', d => { (d.moves = d.moves || []).push({ id: 'k' + rid(), at, customerId, back, note: clean(b.note, 120), runKey: runKeyOk(b.runKey) ? b.runKey : '', by: sess.name }); return d })
+}
+async function delKegMove(sess, b) {
+  const id = clean(b.id, 30)
+  await mutate('kegs', d => { const n = (d.moves || []).filter(m => m.id !== id); if (n.length === (d.moves || []).length) return undefined; d.moves = n; return d })
 }
 async function saveSupplier(sess, b) {
   const id = clean(b.id, 20) || 's' + rid(), name = clean(b.name, 120); if (!name) bad('חסר שם ספק')
@@ -407,6 +493,7 @@ const ROUTES = {
   sync: { owner: false, fn: syncMorning },
   customer: { fn: saveCustomer }, supplier: { fn: saveSupplier }, product: { fn: saveProduct },
   order: { fn: saveOrder }, orderdel: { fn: delOrder },
+  delivery: { fn: saveDelivery }, custarea: { fn: custArea }, run: { fn: saveRun }, deliver: { fn: deliver }, keg: { fn: kegMove }, kegdel: { fn: delKegMove },
   stock: { fn: stockMove }, stockdel: { fn: delMove },
   manual: { fn: finOnly(addManual) }, manualdel: { fn: finOnly(delFrom('fin/manual')) },
   liters: { fn: finOnly(setLiters) }, rate: { fn: finOnly(setRate) },
