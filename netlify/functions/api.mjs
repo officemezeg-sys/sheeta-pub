@@ -159,10 +159,10 @@ async function state(sess, url) {
   let m = url.searchParams.get('m'); if (!ymOK(m)) m = cur
   const shM = [...new Set([prev, cur, ymAdd(cur, 1), ymAdd(cur, 2), m])]
   const tM = [...new Set([prev, cur, m])]
-  const fixed = ['cfg', 'staff', 'auth', 'pay', 'reqs', 'sys/manager', 'log/' + prev, 'log/' + cur]
+  const fixed = ['cfg', 'staff', 'auth', 'pay', 'reqs', 'sys/manager', 'log/' + prev, 'log/' + cur, 'tillsum']
   const keys = [...fixed, ...shM.map(k => 'shifts/' + k), ...tM.map(k => 'time/' + k), ...tM.map(k => 'till/' + k)]
   const docs = await Promise.all(keys.map(read))
-  const [cfg, staff, auth, pay, reqs, mgr, logP, logC] = docs.slice(0, fixed.length).map(x => x || {})
+  const [cfg, staff, auth, pay, reqs, mgr, logP, logC, tillsum] = docs.slice(0, fixed.length).map(x => x || {})
   const shifts = {}; docs.slice(fixed.length, fixed.length + shM.length).forEach(d => Object.assign(shifts, d || {}))
   const time = {}
   for (const d of docs.slice(fixed.length + shM.length, fixed.length + shM.length + tM.length)) for (const [eid, ps] of Object.entries(d || {})) time[eid] = Object.assign(time[eid] || {}, ps)
@@ -179,7 +179,7 @@ async function state(sess, url) {
   const log = Object.assign({}, logP, logC)
   if (sess.r === 'mgr') {
     const hasPin = {}; for (const id of Object.keys(staff)) hasPin[id] = !!auth[id]
-    return { me, cfg, tpl: tplOf(cfg), staff, shifts, time, reqs, pay, log, hasPin, till, mgrName: mgr.name, now }
+    return { me, cfg, tpl: tplOf(cfg), staff, shifts, time, reqs, pay, log, hasPin, till, tillsum, mgrName: mgr.name, now }
   }
   const myPay = pay[sess.eid] ? { type: pay[sess.eid].type, rate: pay[sess.eid].rate, salary: pay[sess.eid].salary, travel: pay[sess.eid].travel } : null
   // A shift lead sees only the till reports they may still fill in: today and yesterday.
@@ -572,56 +572,50 @@ async function postDel(sess, b) {
 }
 
 /* ---------- end of day: the till report the shift lead files ---------- */
+// One line per work day: the till total and how many people came. Ben asked to keep it to that (6.12.2026).
 const LEAD = 'אחראי משמרת'
-const PAYM = ['אשראי', 'מזומן', 'ביט']
-const CASH = 'מזומן'
 const isLead = e => !!e && e.active !== false && (e.role === LEAD || (Array.isArray(e.roles) && e.roles.includes(LEAD)))
 // The business day: a night shift that ends after midnight belongs to the day it started, so until 06:00 it is still yesterday.
 const bizDay = ms => { const p = parts(ms), ds = p.year + '-' + p.month + '-' + p.day; return +p.hour < 6 ? addDays(ds, -1) : ds }
 const num = v => (v === '' || v == null || !isFinite(+v)) ? null : Math.max(0, Math.min(1e7, Math.round(+v * 100) / 100))
-const payMethods = cfg => (cfg && Array.isArray(cfg.payM) && cfg.payM.length ? cfg.payM : PAYM)
-// Cash expected in the drawer: the opening float, plus cash sales, minus cash paid out of the drawer.
-const tillDiff = r => r.counted == null ? null
-  : Math.round((r.counted - ((r.float || 0) + ((r.pay || {})[CASH] || 0) - (r.outAmt || 0))) * 100) / 100
 const ils = n => (n < 0 ? '−' : '') + '₪' + Math.round(Math.abs(n)).toLocaleString('he-IL')
 const DOWS = ['א׳', 'ב׳', 'ג׳', 'ד׳', 'ה׳', 'ו׳', 'ש׳']
 const dayTxt = ds => 'יום ' + DOWS[dowOf(ds)] + ' ' + (+ds.slice(8)) + '.' + (+ds.slice(5, 7))
+// Month totals in one small doc, so the till screen can chart every month without reading them all.
+async function tillSum(ym) {
+  const d = (await read('till/' + ym)) || {}, o = { total: 0, guests: 0, days: 0 }
+  for (const r of Object.values(d)) { o.total += +r.total || 0; o.guests += +r.guests || 0; o.days++ }
+  o.total = Math.round(o.total * 100) / 100
+  await mutate('tillsum', x => { if (o.days) x[ym] = o; else delete x[ym]; return x })
+}
 async function saveTill(sess, b) {
   const ds = String(b.date || '')
   if (!dOK(ds)) bad('חסר תאריך')
   const bd = bizDay(Date.now())
   if (ds > bd) bad('אי אפשר לסגור קופה ליום שעוד לא התחיל')
-  const [cfg, staff] = await Promise.all([read('cfg'), read('staff')])
+  const staff = (await read('staff')) || {}
   if (sess.r === 'emp') {
-    if (!isLead((staff || {})[sess.eid])) bad('את סגירת הקופה מזינים אחראי המשמרת או המנהל', 403)
+    if (!isLead(staff[sess.eid])) bad('את סגירת הקופה מזינים אחראי המשמרת או המנהל', 403)
     if (ds !== bd && ds !== addDays(bd, -1)) bad('אפשר להזין רק את היום או את אתמול. ימים קודמים מזין המנהל', 403)
   }
-  const guests = Math.max(0, Math.min(5000, Math.round(+b.guests || 0)))
+  const guests = Math.max(0, Math.min(5000, Math.round(+b.guests || 0))), total = num(b.total) || 0
+  if (!total) bad('חסר סכום הקופה')
   const now = Date.now(), ym = ds.slice(0, 7); let rec = null, isNew = false
   await mutate('till/' + ym, d => {
-    const old = d[ds] || null, ok = new Set([...payMethods(cfg), ...Object.keys((old && old.pay) || {})])
-    const pay = {}; let total = 0
-    for (const [m, v] of Object.entries(b.pay && typeof b.pay === 'object' ? b.pay : {})) { const x = num(v); if (ok.has(m) && x) { pay[m] = x; total += x } }
-    total = Math.round(total * 100) / 100
-    if (!total && !guests) bad('חסרים המכירות או מספר האנשים')
+    const old = d[ds] || null
     isNew = !old
-    rec = {
-      date: ds, guests, pay, total, float: num(b.float) || 0, outAmt: num(b.outAmt) || 0, outNote: clean(b.outNote, 200),
-      counted: num(b.counted), note: clean(b.note, 1000),
-      by: old ? old.by : (sess.r === 'emp' ? sess.eid : null), at: old ? old.at : now,
-    }
+    rec = { date: ds, guests, total, by: old ? old.by : (sess.r === 'emp' ? sess.eid : null), at: old ? old.at : now }
     if (old) { rec.upd = now; rec.updBy = sess.r === 'emp' ? sess.eid : 'mgr' }
     d[ds] = rec
     return d
   })
-  if (sess.r === 'emp') BG(tillNote(rec, ((staff || {})[sess.eid] || {}).name || '', isNew))
-  return { date: ds, total: rec.total, diff: tillDiff(rec) }
+  await tillSum(ym)
+  if (sess.r === 'emp') BG(tillNote(rec, (staff[sess.eid] || {}).name || '', isNew))
+  return { date: ds, total: rec.total, guests: rec.guests }
 }
 async function tillNote(r, name, isNew) {
   try {
-    const diff = tillDiff(r)
-    const body = [ils(r.total), r.guests ? r.guests + ' אנשים' : '', r.guests && r.total ? ils(r.total / r.guests) + ' לאדם' : '',
-      diff == null ? '' : diff === 0 ? 'הקופה מאוזנת' : (diff < 0 ? 'חוסר בקופה ' : 'עודף בקופה ') + ils(Math.abs(diff)),
+    const body = [ils(r.total), r.guests ? r.guests + ' אנשים' : '', r.guests ? ils(r.total / r.guests) + ' לאדם' : '',
       name ? (isNew ? 'נסגרה ע״י ' : 'עודכנה ע״י ') + name : ''].filter(Boolean).join(' · ')
     await notify({ title: 'סגירת קופה · ' + dayTxt(r.date), body, tag: 'till-' + r.date, url: '/#till' })
   } catch (e) { console.error('notify till', e) }
@@ -629,6 +623,7 @@ async function tillNote(r, name, isNew) {
 async function delTill(sess, b) {
   const ds = String(b.date || ''); if (!dOK(ds)) bad('חסר תאריך')
   await mutate('till/' + ds.slice(0, 7), d => { if (!d[ds]) return undefined; delete d[ds]; return d })
+  await tillSum(ds.slice(0, 7))
 }
 
 /* ---------- settings and tablet ---------- */
@@ -636,11 +631,9 @@ async function saveCfg(sess, b) {
   const n = (v, d, lo, hi) => { v = parseFloat(v); return isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d }
   const roles = [...new Set((Array.isArray(b.roles) ? b.roles : []).map(r => clean(r, 40)).filter(Boolean))].slice(0, 30)
   if (!roles.length) bad('צריך לפחות תפקיד אחד')
-  const payM = [...new Set((Array.isArray(b.payM) ? b.payM : []).map(r => clean(r, 30)).filter(Boolean))].slice(0, 8)
   await mutate('cfg', d => ({
     ...d, roles, day: n(b.day, 8.6, 4, 12), night: n(b.night, 7, 4, 12), brk: n(b.brk, 0, 0, 90), lockH: n(b.lockH, 24, 0, 168),
     sbOn: !!b.sbOn, sbFrom: tOK(b.sbFrom) ? b.sbFrom : '17:00', sbTo: tOK(b.sbTo) ? b.sbTo : '19:00',
-    payM: payM.length ? payM : payMethods(d), float: n(b.float, d.float ?? 0, 0, 100000),
   }))
 }
 async function kioskStart() { const m = await read('sys/manager'); return { token: await sign({ r: 'kiosk', v: m.kv || 1, x: Date.now() + 400 * 864e5 }) } }
