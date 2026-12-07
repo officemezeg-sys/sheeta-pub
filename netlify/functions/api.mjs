@@ -159,10 +159,11 @@ async function state(sess, url) {
   let m = url.searchParams.get('m'); if (!ymOK(m)) m = cur
   const shM = [...new Set([prev, cur, ymAdd(cur, 1), ymAdd(cur, 2), m])]
   const tM = [...new Set([prev, cur, m])]
-  const fixed = ['cfg', 'staff', 'auth', 'pay', 'reqs', 'sys/manager', 'log/' + prev, 'log/' + cur, 'tillsum', 'docs', 'sys/form101meta']
+  const fixed = ['cfg', 'staff', 'auth', 'pay', 'reqs', 'sys/manager', 'log/' + prev, 'log/' + cur, 'tillsum', 'docs', 'sys/form101meta', 'sys/employer']
   const keys = [...fixed, ...shM.map(k => 'shifts/' + k), ...tM.map(k => 'time/' + k), ...tM.map(k => 'till/' + k)]
   const docs = await Promise.all(keys.map(read))
-  const [cfg, staff, auth, pay, reqs, mgr, logP, logC, tillsum, edocs, f101m] = docs.slice(0, fixed.length).map(x => x || {})
+  const [cfg, staff, auth, pay, reqs, mgr, logP, logC, tillsum, edocs, f101m, empl] = docs.slice(0, fixed.length).map(x => x || {})
+  const employer = empl.name ? { name: empl.name, addr: empl.addr || '', phone: empl.phone || '', tik: empl.tik || '' } : null
   const f101tpl = f101m.at ? { name: f101m.name, size: f101m.size, at: f101m.at } : null
   const shifts = {}; docs.slice(fixed.length, fixed.length + shM.length).forEach(d => Object.assign(shifts, d || {}))
   const time = {}
@@ -182,14 +183,14 @@ async function state(sess, url) {
     const hasPin = {}; for (const id of Object.keys(staff)) hasPin[id] = !!auth[id]
     // Documents: only their status here. The details and files are fetched when the manager opens them.
     const docsum = {}; for (const [id, d] of Object.entries(edocs)) docsum[id] = docStatus(d)
-    return { me, cfg, tpl: tplOf(cfg), staff, shifts, time, reqs, pay, log, hasPin, till, tillsum, docsum, f101tpl, mgrName: mgr.name, now }
+    return { me, cfg, tpl: tplOf(cfg), staff, shifts, time, reqs, pay, log, hasPin, till, tillsum, docsum, f101tpl, employer, mgrName: mgr.name, now }
   }
   const myPay = pay[sess.eid] ? { type: pay[sess.eid].type, rate: pay[sess.eid].rate, salary: pay[sess.eid].salary, travel: pay[sess.eid].travel } : null
   // A shift lead sees only the till reports they may still fill in: today and yesterday.
   const myTill = {}
   if (isLead(staff[sess.eid])) { const bd = bizDay(now); for (const ds of [bd, addDays(bd, -1)]) if (till[ds]) myTill[ds] = till[ds] }
   return {
-    me, cfg, staff: pub, shifts, log, mgrName: mgr.name, now, till: myTill, mydocs: myDocs(edocs[sess.eid]), f101tpl,
+    me, cfg, staff: pub, shifts, log, mgrName: mgr.name, now, till: myTill, mydocs: myDocs(edocs[sess.eid]), f101tpl, employer,
     time: { [sess.eid]: time[sess.eid] || {} }, reqs: { [sess.eid]: reqs[sess.eid] || {} }, pay: myPay ? { [sess.eid]: myPay } : {},
   }
 }
@@ -798,6 +799,13 @@ async function tplUpload(req, url) {
   await store().setJSON('sys/form101meta', meta)
   return meta
 }
+// The employer's part of Form 101 (section A), shown to every employee next to the form.
+async function saveEmployer(sess, b) {
+  const e = { name: clean(b.name, 80), addr: clean(b.addr, 120), phone: clean(b.phone, 30), tik: String(b.tik || '').replace(/\D/g, '').slice(0, 12), at: Date.now() }
+  if (!e.name) bad('חסר שם המעסיק')
+  await store().setJSON('sys/employer', e)
+  return e
+}
 async function tplDel() { await store().delete('sys/form101'); await store().delete('sys/form101meta') }
 async function dropDocs(eid) {
   const d = ((await read('docs')) || {})[eid]; if (!d) return
@@ -967,6 +975,7 @@ const ROUTES = {
   docs: { roles: ['mgr', 'emp'], fn: saveDocs },
   docdel: { roles: ['mgr', 'emp'], fn: docDel },
   form101del: { roles: ['mgr'], fn: tplDel },
+  employer: { roles: ['mgr'], fn: saveEmployer },
   tilldel: { roles: ['mgr'], fn: delTill },
   mcpget: { roles: ['mgr'], fn: async () => ({ url: ORIGIN + '/api/mcp/' + await mcpKey(true) }) },
   mcpnew: { roles: ['mgr'], fn: async () => ({ url: ORIGIN + '/api/mcp/' + await mcpNewKey() }) },

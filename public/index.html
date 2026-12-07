@@ -210,7 +210,7 @@ const MINW=35.40;
 const COL=['#2f7a45','#c2410c','#7c3aed','#0e7490','#b45309','#be185d','#4d7c0f','#1d4ed8','#9f1239','#0f766e'];
 const DEF={roles:['בר','מלצרות','מטבח','אחראי משמרת','מבשלה','אריזה','הדרכות וסדנאות','ניקיון'],day:8.6,night:7,brk:0,sbOn:true,sbFrom:'17:00',sbTo:'19:00',lockH:24};
 const CATS=['כללי','מלאי','תקלה','לקוחות','משמרת'];
-const blank=()=>({staff:{},shifts:{},time:{},reqs:{},pay:{},log:{},cfg:{},hasPin:{},open:{},pin:{},till:{},tillsum:{},docsum:{},mydocs:null,f101tpl:null,mgrName:''});
+const blank=()=>({staff:{},shifts:{},time:{},reqs:{},pay:{},log:{},cfg:{},hasPin:{},open:{},pin:{},till:{},tillsum:{},docsum:{},mydocs:null,f101tpl:null,employer:null,mgrName:''});
 let S=blank(),ME=null,screen='boot',asEmp=null,loaded=false,stale=false,raf=0,fil='all',lastV='',IDX={},SKEW=0,mgrLogin=false,PIN={b:'',ok:null},installEv=null;
 let mY=new Date().getFullYear(),mM=new Date().getMonth();
 let TOKEN=null;try{TOKEN=localStorage.getItem('sheeta.t')}catch(e){}
@@ -599,6 +599,7 @@ function vDocs(){const d=mine(),Y=new Date().getFullYear(),eid=asEmp||'';
   ${fileList('id',f.id,{eid})}<div>${upBtn('id',f.id.length?'+ עוד צילום':'+ צילום או קובץ',{y:!f.id.length,eid})}</div></div>
  <div class="card stack-f"><div class="hd" style="margin:0"><h2>4. טופס 101 לשנת ${Y}</h2><span class="sp"></span>${st.f101?'<span class="pill ok">✓ הועלה</span>':''}</div>
   <ol style="margin:0;padding-inline-start:20px;line-height:1.8"><li>מורידים את הטופס ומדפיסים.</li><li>ממלאים את כל החלקים, מסמנים את מה שמגיע לך, וחותמים.</li><li>מצלמים את שני העמודים ומעלים כאן, יחד עם האישורים שהטופס מבקש לצרף.</li></ol>
+  ${S.employer&&!S.f101tpl?`<div class="note" style="margin:0;display:block"><b>בחלק א של הטופס, "פרטי המעסיק", כותבים:</b><dl class="kv" style="margin-top:8px">${[['שם',S.employer.name],['כתובת',S.employer.addr],['טלפון',S.employer.phone],['מספר תיק ניכויים',S.employer.tik]].filter(([,v])=>v).map(([k,v])=>`<dt>${k}</dt><dd>${/^[\d-]+$/.test(v)?T(v):esc(v)}</dd>`).join('')}</dl></div>`:''}
   ${fileList('f101',f.f101,{eid})}<div class="hd" style="margin:0">${dl}${upBtn('f101',st.f101?'+ עוד עמוד':'+ העלאת הטופס החתום',{y:!st.f101,eid})}</div></div></div></div>
  <p class="small mute">אחרי השמירה מוצגות כאן רק 3 הספרות האחרונות של תעודת הזהות ושל מספר החשבון. את הקבצים שהעלית אפשר למחוק ולהעלות מחדש, אבל רק המנהל יכול לפתוח אותם.</p>`}
 function docsModal(id){DOCS={eid:id,d:null,st:null,err:''};loadDocs(id);openM(docsView)}
@@ -624,8 +625,13 @@ function docText(id){const e=S.staff[id]||{},d=DOCS.d||{},p=d.p||{},b=d.bank||{}
  return [p.first?p.first+' '+p.last:e.name,p.idn?'ת.ז. '+p.idn:'',p.dob?'תאריך לידה: '+dmy(p.dob):'',p.street?'כתובת: '+p.street+', '+p.city:'',e.phone?'טלפון: '+e.phone:'',p.email?'אימייל: '+p.email:'',e.since?'תחילת עבודה: '+dmy(e.since):'',
   pay.type==='monthly'?(+pay.salary?'משכורת חודשית: ₪'+pay.salary:''):(+pay.rate?'שכר לשעה: ₪'+pay.rate:''),+pay.travel?'נסיעות ליום עבודה: ₪'+pay.travel:'',
   b.acct?'בנק: '+(b.bname||bankName(b.bank))+' ('+b.bank+'), סניף '+b.branch+', חשבון '+b.acct:'',b.holder?'בעל החשבון: '+b.holder:''].filter(Boolean).join('\n')}
-function tplCard(){const t=S.f101tpl;
- return `<div class="card"><h2>טופס 101 לעובדים</h2><p>${t?`העובדים מורידים את הטופס שהעלית: <b>${esc(t.name)}</b> <span class="small mute">(${esc(ago(t.at))})</span>`:'כרגע העובדים מקבלים קישור לטופס הרשמי באתר רשות המסים. אפשר להעלות כאן במקומו עותק PDF שבו כבר מילאת את פרטי המעסיק (חלק א), כדי שהעובדים לא יצטרכו.'}</p>
+function tplCard(){const t=S.f101tpl,em=S.employer||{};
+ return `<div class="card"><h2>טופס 101 לעובדים</h2>
+ <form class="stack-f" data-form="employer" style="margin:12px 0 16px"><p style="margin:0">פרטי המעסיק לחלק א של הטופס. העובדים רואים אותם ליד כפתור ההורדה, ומעתיקים לטופס.</p>
+ <div class="f2"><label>שם המעסיק<input name="name" value="${esc(em.name||'')}" required maxlength="80"></label><label>כתובת<input name="addr" value="${esc(em.addr||'')}" maxlength="120"></label></div>
+ <div class="f2"><label>טלפון<input name="phone" type="tel" dir="ltr" value="${esc(em.phone||'')}" maxlength="30"></label><label>מספר תיק ניכויים<input name="tik" inputmode="numeric" dir="ltr" value="${esc(em.tik||'')}" maxlength="12"></label></div>
+ <div><button class="btn${em.name?'':' y'}">שמירת פרטי המעסיק</button></div></form>
+ <p>${t?`העובדים מורידים את הטופס שהעלית: <b>${esc(t.name)}</b> <span class="small mute">(${esc(ago(t.at))})</span>`:'כרגע העובדים מקבלים קישור לטופס הרשמי באתר רשות המסים. אפשר גם להעלות במקומו עותק PDF שבו חלק א כבר ממולא.'}</p>
  <div class="hd" style="margin:0">${t?'<button class="btn sm" data-act="f101dl">הורדה</button>':''}<label class="btn sm">${t?'החלפה':'העלאת טופס עם פרטי המעסיק'}<input type="file" data-up101="1" accept="application/pdf" hidden></label>${t?'<button class="btn sm danger" data-act="f101del">הסרה</button>':''}</div>
  <p class="small mute" style="margin:10px 0 0">טופס 101 מתחדש בכל שנה. בתחילת ינואר מעלים כאן את הטופס של השנה החדשה, וכל עובד מגיש טופס חדש.</p></div>`}
 // Phone photos are shrunk to a sharp JPEG of at most 2000px before they go up; PDFs go as they are.
@@ -821,6 +827,7 @@ const F={
   await call('cfg',{roles,day:fd.get('day'),night:fd.get('night'),brk:fd.get('brk'),lockH:fd.get('lockH'),sbOn:fd.get('sbOn')==='1',sbFrom:fd.get('sbFrom'),sbTo:fd.get('sbTo')},'ההגדרות נשמרו',f.querySelector('button'))},
  tpl:async(fd,f)=>{const j=await call('tpl',{tpl:readTpl(f)},'המשמרות הקבועות נשמרו והסידור עודכן',f.querySelector('button.y'));if(j){TPL=null;lastV=''}},
  password:async(fd,f)=>{try{const j=await api('password',{old:fd.get('old'),code:fd.get('code')});setTok(j.token);f.reset();toast('הסיסמה הוחלפה')}catch(e){toast(e.msg)}},
+ employer:async(fd,f)=>{await call('employer',{name:fd.get('name'),addr:fd.get('addr'),phone:fd.get('phone'),tik:fd.get('tik')},'פרטי המעסיק נשמרו. העובדים יראו אותם ליד טופס 101',f.querySelector('button'))},
  dp:async(fd,f)=>{const idn=String(fd.get('idn')||'').replace(/\D/g,'');if(idn&&!idOK(idn))return toast('מספר תעודת הזהות לא תקין. בודקים שכל 9 הספרות נכונות');
   const j=await call('docs',{sec:'p',eid:asEmp||undefined,first:fd.get('first'),last:fd.get('last'),idn,dob:fd.get('dob'),street:fd.get('street'),city:fd.get('city'),email:fd.get('email')},'הפרטים האישיים נשמרו',f.querySelector('button.y'));
   if(j){const i=f.querySelector('[name=idn]');if(i)i.value='';const h=document.querySelector('form[data-form=dbank] [name=holder]');if(h&&!h.value.trim())h.value=(String(fd.get('first')||'').trim()+' '+String(fd.get('last')||'').trim()).trim();if(asEmp)loadDocs(asEmp)}},
