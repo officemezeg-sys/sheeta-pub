@@ -163,6 +163,12 @@ details summary{cursor:pointer;font-weight:500;min-height:44px;display:flex;alig
 #toast{position:fixed;bottom:calc(18px + env(safe-area-inset-bottom));inset-inline:0;margin:auto;width:max-content;max-width:90vw;background:var(--ink);color:var(--bg);padding:11px 18px;border-radius:10px;opacity:0;transform:translateY(10px);transition:opacity .2s,transform .2s;pointer-events:none;z-index:60}
 #toast.on{opacity:1;transform:none}
 .scroll{overflow-x:auto}
+/* employee documents */
+.steps{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}
+.oth{display:none}form[data-bk=other] .oth{display:block}
+.kv{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px 16px;margin:0}.kv dt{color:var(--mute);font-size:14px}.kv dd{margin:0;font-weight:500;overflow-wrap:anywhere}
+.docimg{display:block;max-width:100%;max-height:70vh;margin:12px auto 0;border-radius:10px;border:1px solid var(--line)}
+.sheet .card{margin-bottom:12px}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 @media(max-width:600px){#who .who-n{display:none}.trio b{font-size:16px}.stamp{min-height:96px}.brand span{display:none}
 table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:7em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:6.5em;margin-inline-start:-7em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}}
@@ -204,7 +210,7 @@ const MINW=35.40;
 const COL=['#2f7a45','#c2410c','#7c3aed','#0e7490','#b45309','#be185d','#4d7c0f','#1d4ed8','#9f1239','#0f766e'];
 const DEF={roles:['בר','מלצרות','מטבח','אחראי משמרת','מבשלה','אריזה','הדרכות וסדנאות','ניקיון'],day:8.6,night:7,brk:0,sbOn:true,sbFrom:'17:00',sbTo:'19:00',lockH:24};
 const CATS=['כללי','מלאי','תקלה','לקוחות','משמרת'];
-const blank=()=>({staff:{},shifts:{},time:{},reqs:{},pay:{},log:{},cfg:{},hasPin:{},open:{},pin:{},till:{},tillsum:{},mgrName:''});
+const blank=()=>({staff:{},shifts:{},time:{},reqs:{},pay:{},log:{},cfg:{},hasPin:{},open:{},pin:{},till:{},tillsum:{},docsum:{},mydocs:null,f101tpl:null,mgrName:''});
 let S=blank(),ME=null,screen='boot',asEmp=null,loaded=false,stale=false,raf=0,fil='all',lastV='',IDX={},SKEW=0,mgrLogin=false,PIN={b:'',ok:null},installEv=null;
 let mY=new Date().getFullYear(),mM=new Date().getMonth();
 let TOKEN=null;try{TOKEN=localStorage.getItem('sheeta.t')}catch(e){}
@@ -227,6 +233,16 @@ const addD=(ds,n)=>{const d=pday(ds);d.setDate(d.getDate()+n);return ymd(d)};
 const bz=ms=>{const d=new Date(ms);if(d.getHours()<6)d.setDate(d.getDate()-1);return ymd(d)};
 const isLeadId=id=>{const e=S.staff[id];return !!e&&e.active!==false&&(e.role===LEAD||(e.roles||[]).includes(LEAD))};
 let TD='';
+/* employee documents for payroll: personal details, bank account, ID photo, the signed Form 101 */
+const F101URL='https://www.gov.il/he/service/itc101';
+const BANKS=[['12','הפועלים'],['10','לאומי'],['11','דיסקונט'],['20','מזרחי טפחות'],['31','הבינלאומי'],['17','מרכנתיל'],['14','אוצר החייל'],['54','ירושלים'],['46','מסד'],['52','פועלי אגודת ישראל'],['13','איגוד'],['18','וואן זירו'],['4','יהב'],['9','בנק הדואר'],['26','יובנק'],['22','סיטיבנק'],['34','ערבי ישראלי']];
+const bankName=c=>(BANKS.find(([k])=>k===String(c))||[])[1]||('בנק '+c);
+const idOK=v=>{let s=String(v||'').replace(/\D/g,'');if(s.length<5||s.length>9)return false;s=s.padStart(9,'0');let t=0;for(let i=0;i<9;i++){let d=+s[i]*(i%2+1);if(d>9)d-=9;t+=d}return t%10===0};
+const docN=st=>st?[st.p,st.bank,st.id>0,st.f101>0].filter(Boolean).length:0;
+const docMiss=st=>{st=st||{};const Y=new Date().getFullYear();return [[st.p,'פרטים אישיים'],[st.bank,'חשבון בנק'],[st.id>0,'צילום תעודת זהות'],[st.f101>0,'טופס 101 לשנת '+Y]].filter(([ok])=>!ok).map(([,t])=>t)};
+const dmy=ds=>{if(!ds)return '';const[y,m,d]=String(ds).split('-');return +d+'.'+(+m)+'.'+y};
+const fsz=n=>n>=1048576?(n/1048576).toFixed(1)+'MB':Math.max(1,Math.round((n||0)/1024))+'KB';
+let DOCS={eid:null,d:null,st:null,err:''},BURL=null;
 function roster(sid){const s=S.shifts[sid];if(!s)return[];const out=[];for(const id of[...(s.staff||[]),...Object.keys(s.self||{})])if(S.staff[id]&&!out.includes(id))out.push(id);return out}
 const allowedR=id=>{const e=S.staff[id]||{};return((e.roles&&e.roles.length)?e.roles:[e.role]).filter(Boolean)};
 const canTake=(id,s)=>{const a=allowedR(id);return !a.length||a.includes(s.role)};
@@ -292,7 +308,8 @@ function armed(b){if(b.dataset.armed)return true;b.dataset.armed='1';const o=b.t
 
 /* ---------- rendering helpers ---------- */
 function snap(root){const k={};root.querySelectorAll('input,select,textarea').forEach(el=>{const n=el.id||el.name;if(!n)return;if(el.type==='checkbox')k[n+'='+el.value]=el.checked;else k[n]=el.value});const a=document.activeElement;k.__f=a&&root.contains(a)?(a.id||a.name||''):'';return k}
-function rest(root,k){root.querySelectorAll('input,select,textarea').forEach(el=>{const n=el.id||el.name;if(!n)return;if(el.type==='checkbox'){const v=k[n+'='+el.value];if(v!==undefined)el.checked=v}else if(k[n]!==undefined)el.value=k[n]});if(k.__f){const el=root.querySelector('[id="'+k.__f+'"]')||root.querySelector('[name="'+k.__f+'"]');if(el)el.focus({preventScroll:true})}const f=root.querySelector('form[data-type]');if(f){const s=f.querySelector('[name=type]');if(s)f.dataset.type=s.value}}
+function rest(root,k){root.querySelectorAll('input,select,textarea').forEach(el=>{const n=el.id||el.name;if(!n)return;if(el.type==='checkbox'){const v=k[n+'='+el.value];if(v!==undefined)el.checked=v}else if(k[n]!==undefined)el.value=k[n]});if(k.__f){const el=root.querySelector('[id="'+k.__f+'"]')||root.querySelector('[name="'+k.__f+'"]');if(el)el.focus({preventScroll:true})}const f=root.querySelector('form[data-type]');if(f){const s=f.querySelector('[name=type]');if(s)f.dataset.type=s.value}
+ const g=root.querySelector('form[data-bk]');if(g){const s=g.querySelector('[name=bank]');if(s)g.dataset.bk=s.value==='other'?'other':''}}
 const kpi=(l,v,s)=>`<div class="kpi"><span>${l}</span><b>${v}</b>${s?`<small>${s}</small>`:''}</div>`;
 const mnav=()=>`<div class="mnav"><button class="btn sm" data-act="mprev" aria-label="החודש הקודם">→</button><b>${MON[mM]} ${mY}</b><button class="btn sm" data-act="mnext" aria-label="החודש הבא">←</button></div>`;
 const nameDot=id=>`<span class="nm"><i class="dot" style="background:${colorOf(id)}"></i>${esc(S.staff[id]?S.staff[id].name:'')}</span>`;
@@ -313,13 +330,14 @@ function draw(){
  $('#who').innerHTML=screen==='app'&&ME&&!kiosk?`<span class="who-n">${esc(mgr?(ME.name||'מנהל'):(S.staff[myId()]||{}).name||'')}</span><button data-act="logout">יציאה</button>`:'';
  if(screen!=='app'){$('#nav').innerHTML='';document.body.classList.remove('kiosk');const h=screen==='setup'?vSetupFirst():screen==='login'?vLogin():'<p class="mute">טוען…</p>';const k=lastV===screen?snap(app):null;app.innerHTML='<div class="wrap">'+h+'</div>';if(k)rest(app,k);lastV=screen;return}
  const MV={now:vNow,roster:vRoster,team:vTeam,hours:vHours,till:vTill,board:vBoard,setup:vSetup,kiosk:vKioskInfo};
- const EV={me:vMe,month:vMonth,mine:vMine,board:vBoard};
+ const EV={me:vMe,month:vMonth,mine:vMine,docs:vDocs,board:vBoard};
  let v=location.hash.slice(1),h='';
  if(!ME){$('#nav').innerHTML='';app.innerHTML='<div class="wrap"><div class="card"><h2>לא מצליחים לטעון את הנתונים</h2><p>'+esc(LASTERR||'אין חיבור לשרת כרגע')+'</p><p class="mute">מנסים שוב לבד כל 15 שניות.</p><div class="hd" style="margin:0"><button class="btn y" data-act="reload">לנסות עכשיו</button><button class="btn" data-act="relogin">יציאה וכניסה מחדש</button></div></div></div>';lastV='';return}
  if(kiosk){v='kiosk';$('#nav').innerHTML=''}
  else{const V=mgr?MV:EV;if(!V[v])v=mgr?'now':'me';
-  const tabs=mgr?[['now','עכשיו'],['roster','סידור משמרות'],['team','עובדים'],['hours','שעות ושכר'],['till','קופה'],['board','לוח הודעות'],['setup','הגדרות'],['kiosk','טאבלט']]:[['me','המשמרת שלי'],['month','החודש'],['mine','השעות שלי'],['board','הודעות']];
-  $('#nav').innerHTML=tabs.map(([k,l])=>`<a href="#${k}"${k===v?' aria-current="page"':''}>${l}</a>`).join('')}
+  const tabs=mgr?[['now','עכשיו'],['roster','סידור משמרות'],['team','עובדים'],['hours','שעות ושכר'],['till','קופה'],['board','לוח הודעות'],['setup','הגדרות'],['kiosk','טאבלט']]:[['me','המשמרת שלי'],['month','החודש'],['mine','השעות שלי'],['docs','המסמכים שלי'],['board','הודעות']];
+  $('#nav').innerHTML=tabs.map(([k,l])=>`<a href="#${k}"${k===v?' aria-current="page"':''}>${l}</a>`).join('');
+  const nv=$('#nav'),ca=nv.querySelector('[aria-current]');if(ca){const nr=nv.getBoundingClientRect(),cr=ca.getBoundingClientRect();if(cr.left<nr.left)nv.scrollLeft-=nr.left-cr.left+12;else if(cr.right>nr.right)nv.scrollLeft+=cr.right-nr.right+12}}
  if(stale)h+='<div class="note">'+esc(LASTERR||'אין חיבור לשרת כרגע')+'. מה שמוצג עשוי להיות לא מעודכן.<span class="sp"></span><button class="btn sm" data-act="reload">לנסות שוב</button></div>';
  if(asEmp&&S.staff[asEmp])h+=`<div class="note">אתה רואה את האפליקציה כמו ש${esc(S.staff[asEmp].name)} רואה אותה, וכל פעולה כאן נרשמת עבורו.<span class="sp"></span><button class="btn sm" data-act="unas">חזרה לניהול</button></div>`;
  if(kiosk)h+=vKiosk();else if(mgr)h+=MV[v]();else if(!myId()||!S.staff[myId()])h+='<div class="card"><h2>החשבון לא נמצא</h2><p>נראה שהמנהל שינה את הפרטים שלך. צאו והיכנסו שוב.</p></div>';else h+=EV[v]();
@@ -381,11 +399,14 @@ function alerts(){const out=[],now=NOW();
   if(e.active!==false){const p=S.pay[id]||{};
    if(!S.hasPin[id]||!e.phone)out.push(`<div class="li"><div class="grow">ל<b>${esc(e.name)}</b> ${!e.phone?'אין מספר טלפון':'אין קוד כניסה'}, ולכן הוא לא יכול להיכנס לאפליקציה.</div><button class="btn sm" data-act="emp" data-id="${esc(id)}">הוספה</button></div>`);
    if(!p.rate&&!p.salary)out.push(`<div class="li"><div class="grow">לא הוזן תעריף ל<b>${esc(e.name)}</b>, ולכן השכר שלו לא מחושב.</div><button class="btn sm" data-act="emp" data-id="${esc(id)}">הזנה</button></div>`);
-   else if(p.type!=='monthly'&&+p.rate<MINW)out.push(`<div class="li"><div class="grow">התעריף של <b>${esc(e.name)}</b> (${rateTxt(p.rate)}) נמוך משכר המינימום לשעה, ${rateTxt(MINW)}.</div><button class="btn sm" data-act="emp" data-id="${esc(id)}">עדכון</button></div>`)}}
+   else if(p.type!=='monthly'&&+p.rate<MINW)out.push(`<div class="li"><div class="grow">התעריף של <b>${esc(e.name)}</b> (${rateTxt(p.rate)}) נמוך משכר המינימום לשעה, ${rateTxt(MINW)}.</div><button class="btn sm" data-act="emp" data-id="${esc(id)}">עדכון</button></div>`);
+   const ds=S.docsum[id];if(ds&&ds.chBy==='emp'&&ds.chAt>now-7*864e5)out.push(`<div class="li"><div class="grow"><b>${esc(e.name)}</b> שינה/תה את חשבון הבנק לתלוש ${esc(ago(ds.chAt))}. כדאי לוודא שזה באמת הוא/היא לפני המשכורת.</div><button class="btn sm" data-act="docs" data-id="${esc(id)}">בדיקה</button></div>`)}}
  {const bd=bz(now),L=dayLabor();for(let i=0;i<7;i++){const d=addD(bd,-i);if(d<TILL_FROM||S.till[d]||!L[d])continue;
   const over=d<bd||(!staffList(true).some(([id])=>{const op=openPunch(id);return op&&bz(op.in)===d})&&(IDX[d]||[]).every(([,s])=>shRange(s)[1]<=now));
   if(over)out.push(`<div class="li"><div class="grow">סגירת הקופה של <b>${esc(dayShort(d))}</b> חסרה. אחראי המשמרת עוד לא הזין אותה.</div><button class="btn sm" data-act="till" data-d="${d}">הזנה</button></div>`)}}
  for(const[sid,s]of Object.entries(S.shifts)){if(!s||!s.date)continue;const[a]=shRange(s);if(a<now||a>now+3*864e5)continue;const n=roster(sid).length,need=+s.need||1;if(n<need)out.push(`<div class="li"><div class="grow">חסר${need-n>1?'ים '+(need-n):' אחד'} ב<b>${esc(s.role)}</b>, ${esc(dayShort(s.date))} ${T(s.start)}</div><button class="btn sm" data-act="shift" data-id="${esc(sid)}">שיבוץ</button></div>`)}
+ {const miss=staffList().filter(([id])=>docN(S.docsum[id])<4);
+  if(miss.length)out.push(`<div class="li"><div class="grow">חסרים מסמכים לתלוש אצל <b>${miss.length===1?esc(miss[0][1].name):miss.length+' עובדים'}</b>${miss.length>1?': '+esc(miss.slice(0,4).map(([,e])=>String(e.name).split(' ')[0]).join(', '))+(miss.length>4?' ועוד':''):''}. <span class="small mute">פרטים אישיים, חשבון בנק, צילום ת״ז וטופס 101</span></div><button class="btn sm" data-act="docsall">לרשימה</button></div>`)}
  return out}
 
 function vRoster(){
@@ -424,7 +445,7 @@ function shiftModal(sid,ds){openM(()=>{const c=C(),s=sid?S.shifts[sid]:{date:ds|
  <div class="hd"><button class="btn y">שמירה</button>${sid?`<button type="button" class="btn danger" data-act="delshift" data-id="${esc(sid)}">מחיקת המשמרת</button>`:''}</div></form>`})}
 
 function vTeam(){
- let h=`<div class="hd"><h1>עובדים</h1><span class="sp"></span><button class="btn y" data-act="emp">+ עובד חדש</button></div>`;
+ let h=`<div class="hd"><h1>עובדים</h1><span class="sp"></span><button class="btn" data-act="docsall">מסמכים לתלוש</button><button class="btn y" data-act="emp">+ עובד חדש</button></div>`;
  const act=staffList(),ina=staffList(true).filter(([,e])=>e.active===false);
  h+=act.length?`<div class="grid">${act.map(([id,e])=>ecard(id,e)).join('')}</div>`:'<div class="empty">עוד אין עובדים. לחצו "+ עובד חדש".</div>';
  if(ina.length)h+=`<details style="margin-top:20px"><summary>עובדים לשעבר (${ina.length})</summary><div class="grid" style="margin-top:12px">${ina.map(([id,e])=>ecard(id,e)).join('')}</div></details>`;
@@ -433,7 +454,7 @@ function ecard(id,e){const op=openPunch(id),n=new Date(NOW()),m=month(id,n.getFu
  const st=e.active===false?`<span class="pill">סיים/ה לעבוד${e.ended?' '+esc(dayShort(e.ended)):''}</span>`:op?`<span class="pill ok">במשמרת מ־${T(hm(new Date(op.in)))}</span>`:nx&&nx[1].date===ymd(n)?`<span class="pill warn">היום ב־${T(nx[1].start)}</span>`:'<span class="pill">לא במשמרת</span>';
  return `<div class="card click" data-act="emp" data-id="${esc(id)}" role="button" tabindex="0"><div class="hd" style="margin:0"><i class="dot" style="background:${colorOf(id)}"></i><b style="font-size:18px">${esc(e.name)}</b><span class="pill">${esc(e.role||'')}</span><span class="sp"></span>${st}</div>
  <div class="trio"><div><span>שעות החודש</span><b>${H(m.min)}</b></div><div><span>שכר החודש</span><b>${money(m.total)}</b></div><div><span>${p.type==='monthly'?'משכורת':'לשעה'}</span><b>${p.type==='monthly'?money(p.salary):p.rate?rateTxt(p.rate):'—'}</b></div></div>
- <div class="small mute">${nx?'משמרת הבאה: '+esc(dayShort(nx[1].date))+' '+T(nx[1].start)+' · '+esc(nx[1].role):'אין משמרות קרובות'} · ${e.phone&&S.hasPin[id]?'יכול/ה להיכנס לאפליקציה':'<span style="color:var(--red)">עוד אין פרטי כניסה</span>'}</div></div>`}
+ <div class="small mute">${nx?'משמרת הבאה: '+esc(dayShort(nx[1].date))+' '+T(nx[1].start)+' · '+esc(nx[1].role):'אין משמרות קרובות'} · ${e.phone&&S.hasPin[id]?'יכול/ה להיכנס לאפליקציה':'<span style="color:var(--red)">עוד אין פרטי כניסה</span>'}${e.active!==false?' · '+(docN(S.docsum[id])===4?'מסמכים לתלוש ✓':`<span style="color:var(--red)">מסמכים לתלוש ${docN(S.docsum[id])}/4</span>`):''}</div></div>`}
 function empModal(id){openM(()=>{const c=C(),e=id?S.staff[id]:null;if(id&&!e)return '<p>העובד לא נמצא.</p>';
  const E=e||{name:'',role:c.roles[0],active:true,phone:''},P=(id&&S.pay[id])||{type:'hourly'},roles=[...new Set([...c.roles,E.role].filter(Boolean))],hp=id&&S.hasPin[id];
  let h=`<h2>${id?esc(E.name):'עובד חדש'}</h2><form data-form="emp" data-id="${esc(id||'')}" data-type="${P.type==='monthly'?'monthly':'hourly'}" class="stack-f" style="margin-top:14px">
@@ -444,6 +465,7 @@ function empModal(id){openM(()=>{const c=C(),e=id?S.staff[id]:null;if(id&&!e)ret
  <label>הערות פרטיות, רק אתה רואה<textarea name="notes" maxlength="2000">${esc(P.notes||'')}</textarea></label>
  <div class="hd"><button class="btn y">שמירה</button>${id&&E.active!==false?`<button type="button" class="btn" data-act="asemp" data-id="${esc(id)}">לראות את האפליקציה כמו העובד</button><span class="sp"></span><button type="button" class="btn danger" data-act="endjob" data-id="${esc(id)}">סיום העסקה</button>`:''}</div></form>
  ${id&&E.active===false?`<div class="note" style="margin-top:14px"><span><b>סיים/ה לעבוד${E.ended?' ב־'+esc(dayShort(E.ended)):''}.</b> לא יכול/ה להיכנס לאפליקציה. השעות והשכר נשמרים.</span><span class="sp"></span><button class="btn sm" data-act="rehire" data-id="${esc(id)}">החזרה לעבודה</button><button class="btn sm danger" data-act="delstaff" data-id="${esc(id)}">מחיקה לגמרי</button></div>`:''}`;
+ if(id){const ds=S.docsum[id]||{};h+=`<div class="hd" style="margin-top:26px"><h2>מסמכים לתלוש</h2><span class="sp"></span><button class="btn sm" data-act="docs" data-id="${esc(id)}">פרטים וקבצים</button></div>${docSteps(ds)}`}
  if(id){const m=month(id,mY,mM);
   h+=`<div class="hd" style="margin-top:26px"><h2>דיווחי שעות</h2><span class="sp"></span>${mnav()}</div>
   <div class="trio"><div><span>שעות</span><b>${H(m.min)}</b></div><div><span>שכר ונסיעות</span><b>${money(m.total)}</b></div><div><span>טיפים</span><b>${money(m.tips)}</b></div></div>
@@ -496,8 +518,8 @@ function vSetup(){const c=C();
  <div class="f2"><label>עובד יכול לבטל משמרת עד (שעות לפני)<input type="number" name="lockH" min="0" value="${c.lockH}"></label></div>
  <label>תפקידים, אחד בכל שורה<textarea name="roles" rows="8">${esc(c.roles.join('\n'))}</textarea></label>
  <div><button class="btn y">שמירת הגדרות</button></div></form>
- <div class="stack-f">${vPush()}<div class="card"><h2>חיבור ל־Claude</h2><p>הקישור הזה מחבר את האפליקציה ל־Claude, כדי שהשכר של העובדים בתפקיד העיקרי "מבשלה" ייכנס לדשבורד הכספים. Claude רק קורא סכומי שכר לפי תפקיד, ולא יכול לשנות שום דבר באפליקציה.</p><div class="hd" style="margin:0"><button class="btn" data-act="mcpshow">הצגת הקישור</button><button class="btn sm danger" data-act="mcpnew">החלפת הקישור</button></div><p class="small mute" style="margin:10px 0 0">שומרים את הקישור בסוד, כמו סיסמה. החלפה מנתקת את הקישור הישן מיד, ואז מעדכנים את החדש ב־Claude.</p></div><div class="card sand"><h2>איך העובדים נכנסים</h2><ol style="padding-inline-start:20px;line-height:1.75;margin-bottom:0"><li>בלשונית "עובדים" מוסיפים לכל עובד טלפון וקוד של 4 ספרות.</li><li>אחרי השמירה אפשר לשלוח לו בוואטסאפ את הקישור והקוד.</li><li>העובד פותח את <b class="t">${esc(location.host)}</b> בטלפון, נכנס, ומוסיף למסך הבית.</li><li>מי שבלי טלפון מחתים בטאבלט בפאב, עם אותו קוד.</li></ol></div>
- <div class="card"><h2>מי רואה מה</h2><p style="margin-bottom:0">שכר, שעות והערות פרטיות של כל העובדים רואה רק אתה. כל עובד רואה את סידור המשמרות ואת לוח ההודעות, ואת השעות והשכר של עצמו בלבד. הטאבלט רואה רק שמות ומי במשמרת. אחראי משמרת מזין את סגירת הקופה של היום או של אתמול, ולא רואה סגירות קודמות.</p></div>
+ <div class="stack-f">${vPush()}${tplCard()}<div class="card"><h2>חיבור ל־Claude</h2><p>הקישור הזה מחבר את האפליקציה ל־Claude, כדי שהשכר של העובדים בתפקיד העיקרי "מבשלה" ייכנס לדשבורד הכספים. Claude רק קורא סכומי שכר לפי תפקיד, ולא יכול לשנות שום דבר באפליקציה.</p><div class="hd" style="margin:0"><button class="btn" data-act="mcpshow">הצגת הקישור</button><button class="btn sm danger" data-act="mcpnew">החלפת הקישור</button></div><p class="small mute" style="margin:10px 0 0">שומרים את הקישור בסוד, כמו סיסמה. החלפה מנתקת את הקישור הישן מיד, ואז מעדכנים את החדש ב־Claude.</p></div><div class="card sand"><h2>איך העובדים נכנסים</h2><ol style="padding-inline-start:20px;line-height:1.75;margin-bottom:0"><li>בלשונית "עובדים" מוסיפים לכל עובד טלפון וקוד של 4 ספרות.</li><li>אחרי השמירה אפשר לשלוח לו בוואטסאפ את הקישור והקוד.</li><li>העובד פותח את <b class="t">${esc(location.host)}</b> בטלפון, נכנס, ומוסיף למסך הבית.</li><li>מי שבלי טלפון מחתים בטאבלט בפאב, עם אותו קוד.</li></ol></div>
+ <div class="card"><h2>מי רואה מה</h2><p style="margin-bottom:0">שכר, שעות והערות פרטיות של כל העובדים רואה רק אתה. כל עובד רואה את סידור המשמרות ואת לוח ההודעות, ואת השעות והשכר של עצמו בלבד. הטאבלט רואה רק שמות ומי במשמרת. אחראי משמרת מזין את סגירת הקופה של היום או של אתמול, ולא רואה סגירות קודמות. את המסמכים לתלוש העובד ממלא ומעלה, ורק אתה רואה אותם. אחרי השמירה העובד רואה רק את 3 הספרות האחרונות של תעודת הזהות ושל מספר החשבון.</p></div>
  <form class="card stack-f" data-form="password"><h2>סיסמת מנהל</h2><label>הסיסמה הנוכחית<input type="password" name="old" id="pw-o" autocomplete="current-password" dir="ltr" required></label><label>סיסמה חדשה, לפחות 6 תווים<input type="password" name="code" id="pw-n" autocomplete="new-password" dir="ltr" required minlength="6"></label><div><button class="btn">החלפת סיסמה</button></div><p class="small mute" style="margin:0">החלפה מנתקת את מסך הניהול בכל שאר המכשירים.</p></form></div></div>`}
 
 function vKioskInfo(){return `<div class="hd"><h1>טאבלט נוכחות</h1></div><div class="g2"><div class="card"><h2>להפוך את המכשיר הזה לשעון נוכחות</h2><p>המכשיר יציג רק את שמות העובדים. כל עובד לוחץ על השם שלו, מקליד את הקוד בן 4 הספרות, ומחתים כניסה או יציאה. אין בו שכר, שעות או הערות.</p><p class="mute">מסך הניהול ייסגר במכשיר הזה. כדי לחזור לניהול, יוצאים ממצב טאבלט ונכנסים שוב עם הטלפון והסיסמה שלך.</p><button class="btn y" data-act="kstart">הפעלת מצב טאבלט כאן</button></div>
@@ -517,8 +539,8 @@ function vMe(){const id=myId(),e=S.staff[id],op=openPunch(id),now=NOW(),n=new Da
  :`<div><div class="small mute">השעה עכשיו</div><div class="clock t" id="kclock">${hm(n)}</div><div>${nx?'המשמרת הבאה שלך: '+esc(dayShort(nx[1].date))+' '+T(nx[1].start+'–'+nx[1].end)+' · '+esc(nx[1].role):'אין לך משמרות קרובות. <a href="#month">להירשם למשמרת</a>'}</div></div>`}
  <button class="stamp${op?' out':''}" data-act="${op?'out':'in'}" data-id="${esc(id)}">${op?'יציאה מהמשמרת':'כניסה למשמרת'}</button></div>`;
  const list=up.slice(0,5).map(([sid,s])=>`<div class="li"><div class="grow"><b>${esc(dayShort(s.date))}</b> ${T(s.start+'–'+s.end)} <span class="pill">${esc(s.role)}</span></div><span class="names">${roster(sid).filter(x=>x!==id).map(nameDot).join('')}</span></div>`).join('');
- const lc=leadCard(id);
- return `${installCard()}<h1 style="margin-bottom:16px">שלום, ${esc(String(e.name).split(' ')[0])}</h1><div class="g2">${lc?`<div class="stack-f">${card}${lc}</div>`:card}<div><div class="kpis two">${kpi('שעות ב'+MON[n.getMonth()],H(m.min))}${kpi('משמרות החודש',m.ps.length)}${kpi('שכר משוער',m.hasPay?money(m.total):'—',m.hasPay?'ברוטו, כולל נסיעות':'יופיע אחרי שיוזן תעריף')}${kpi('טיפים החודש',money(m.tips))}</div>
+ const lc=leadCard(id),dc=docsCard();
+ return `${installCard()}<h1 style="margin-bottom:16px">שלום, ${esc(String(e.name).split(' ')[0])}</h1><div class="g2">${lc||dc?`<div class="stack-f">${card}${lc}${dc}</div>`:card}<div><div class="kpis two">${kpi('שעות ב'+MON[n.getMonth()],H(m.min))}${kpi('משמרות החודש',m.ps.length)}${kpi('שכר משוער',m.hasPay?money(m.total):'—',m.hasPay?'ברוטו, כולל נסיעות':'יופיע אחרי שיוזן תעריף')}${kpi('טיפים החודש',money(m.tips))}</div>
  <div class="card" style="margin-bottom:16px"><div class="hd"><h2>המשמרות הקרובות שלך</h2><span class="sp"></span><a href="#month" class="small">לכל החודש</a></div><div class="list">${list||'<p class="mute">אין משמרות קרובות.</p>'}</div></div>
  <div class="card"><div class="hd"><h2>פתוחות בשבילך</h2><span class="sp"></span><span class="small mute">${esc(allowedR(id).join(', '))}</span></div><div class="list">${openFor(id).slice(0,5).map(([sid,s])=>`<div class="li"><div class="grow"><b>${esc(dayShort(s.date))}</b> ${T(s.start+'–'+s.end)} <span class="pill">${esc(s.role)}</span></div><button class="btn sm y" data-act="sign" data-id="${esc(sid)}">אני רוצה</button></div>`).join('')||'<p class="mute">כרגע אין משמרות פתוחות בתפקיד שלך.</p>'}</div></div></div></div>`}
 function vMonth(){const id=myId(),c=C();
@@ -531,6 +553,110 @@ function vMine(){const id=myId(),m=month(id,mY,mM);const reqs=Object.entries(S.r
  <div class="g2"><div class="card"><h2>שכחת להחתים?</h2><p class="mute">שולחים בקשת תיקון, והמנהל מאשר.</p><form data-form="req" class="f2" style="align-items:end"><label>תאריך<input type="date" name="d" id="rq-d" value="${ymd(new Date(NOW()))}" required></label><label>משעה<input type="time" name="a" id="rq-a" required></label><label>עד שעה<input type="time" name="b" id="rq-b" required></label><label>מה קרה<input name="note" id="rq-n" maxlength="200" placeholder="שכחתי להחתים יציאה"></label><button class="btn y">שליחת בקשה</button></form>
  ${reqs.length?`<div class="list" style="margin-top:12px">${reqs.map(([,r])=>`<div class="li"><div class="grow">${esc(dayShort(r.d))} ${T(r.a+'–'+r.b)} ${r.note?'· '+esc(r.note):''}</div><span class="pill ${r.st==='ok'?'ok':r.st==='no'?'bad':'warn'}">${r.st==='ok'?'אושר':r.st==='no'?'נדחה':'ממתין'}</span></div>`).join('')}</div>`:''}</div>
  ${asEmp?'':`<form class="card stack-f" data-form="mypin"><h2>החלפת הקוד שלי</h2><div class="f2"><label>הקוד הנוכחי<input name="old" id="mp-o" type="password" inputmode="numeric" maxlength="4" dir="ltr" required></label><label>קוד חדש<input name="code" id="mp-n" type="password" inputmode="numeric" maxlength="4" dir="ltr" required></label></div><div><button class="btn">החלפה</button></div></form>`}</div>`}
+
+/* ---------- employee documents (מסמכים לתלוש) ---------- */
+const docSteps=st=>{st=st||{};const Y=new Date().getFullYear();return `<div class="steps">${[[st.p,'פרטים אישיים'],[st.bank,'חשבון בנק'],[st.id>0,'צילום תעודת זהות'],[st.f101>0,'טופס 101 ל־'+Y]].map(([ok,t],i)=>`<span class="pill ${ok?'ok':'warn'}">${ok?'✓':i+1} ${t}</span>`).join('')}</div>`};
+const upBtn=(k,label,o)=>`<label class="btn${o&&o.y?' y':''}">${label}<input type="file" data-up="${k}" data-eid="${esc((o&&o.eid)||'')}" accept="image/*,application/pdf" multiple hidden></label>`;
+function fileList(k,L,o){o=o||{};if(!L||!L.length)return '';const Y=new Date().getFullYear();
+ return `<div class="list">${L.map(x=>`<div class="li"><div class="grow"><b>${esc(x.name)}</b><div class="small mute">${[x.y?(x.y===Y?'שנת '+x.y:`<span style="color:var(--red)">שנת ${x.y}</span>`):'',fsz(x.size),esc(ago(x.at)),o.mgr&&x.by==='mgr'?'הועלה על ידך':''].filter(Boolean).join(' · ')}</div></div><div style="display:flex;gap:6px">${o.mgr?`<button class="btn sm" data-act="dview" data-eid="${esc(o.eid)}" data-f="${esc(x.fid)}" data-n="${esc(x.name)}">הצגה</button>`:''}<button class="btn sm danger" data-act="ddel" data-k="${k}" data-f="${esc(x.fid)}" data-eid="${esc(o.eid||'')}">מחיקה</button></div></div>`).join('')}</div>`}
+async function loadDocs(eid){if(DOCS.eid!==eid)DOCS={eid,d:null,st:null,err:''};
+ try{const j=await api('docs?eid='+encodeURIComponent(eid));if(DOCS.eid===eid){DOCS.d=j.docs||{};DOCS.st=j.st;DOCS.err=''}}
+ catch(e){if(DOCS.eid===eid&&!e.quiet)DOCS.err=e.msg||'לא הצלחנו לטעון את המסמכים'}
+ finally{render();if(M.length)paintM()}}
+// What the employee sees: their own masked copy from the server, or (manager acting as them) the full one, masked the same way.
+function mine(){if(!asEmp)return S.mydocs||null;if(DOCS.eid!==asEmp){loadDocs(asEmp);return null}if(!DOCS.d)return null;
+ const d=DOCS.d,p=d.p||{},b=d.bank||{},f=d.files||{},tl=v=>v?'•'.repeat(Math.max(0,String(v).length-3))+String(v).slice(-3):'';
+ return{p:Object.assign({},p,{idn:tl(p.idn)}),bank:Object.assign({},b,{acct:tl(b.acct)}),files:{id:f.id||[],f101:f.f101||[]},st:DOCS.st||{}}}
+function docsCard(){const st=S.mydocs&&S.mydocs.st;if(!st||docN(st)===4)return '';
+ return `<div class="card"><div class="hd"><h2>המסמכים שלי</h2><span class="sp"></span><span class="pill warn">${docN(st)} מתוך 4</span></div><p style="margin-top:0">כדי להכין לך תלוש שכר חסרים: ${esc(docMiss(st).join(', '))}.</p><a class="btn y big" href="#docs">להשלמת המסמכים</a></div>`}
+function vDocs(){const d=mine(),Y=new Date().getFullYear(),eid=asEmp||'';
+ if(!d)return `<div class="hd"><h1>המסמכים שלי</h1></div><p class="mute">${esc(DOCS.err||'טוען…')}</p>`;
+ const st=d.st||{},p=d.p||{},b=d.bank||{},f=d.files||{},n=docN(st),known=BANKS.some(([c])=>c===b.bank),bsel=b.bank?(known?b.bank:'other'):'',sv=ok=>ok?'<span class="pill ok">✓ נשמר</span>':'';
+ const holder=b.holder||(p.first?p.first+' '+p.last:'');
+ const dl=S.f101tpl?'<button class="btn" data-act="f101dl">הורדת הטופס</button>':`<a class="btn" href="${F101URL}" target="_blank" rel="noopener">הורדת הטופס מאתר רשות המסים</a>`;
+ return `<div class="hd"><h1>המסמכים שלי</h1></div>
+ <p class="mute" style="margin-top:-4px">כדי להכין לך תלוש שכר צריך ארבעה דברים. רק המנהל רואה אותם.${n<4?' ממלאים פעם אחת, ואת טופס 101 מגישים מחדש בתחילת כל שנה.':''}</p>
+ ${n===4?'<div class="note"><span class="pill ok">✓ הכול הוגש</span> תודה! אם משהו משתנה, למשל כתובת, חשבון בנק או ילד חדש, מעדכנים כאן ומעלים טופס 101 חדש.</div>':docSteps(st)}
+ <div class="g2"><div class="stack-f">
+ <form class="card stack-f" data-form="dp"><div class="hd" style="margin:0"><h2>1. פרטים אישיים</h2><span class="sp"></span>${sv(st.p)}</div>
+  <div class="f2"><label>שם פרטי<input name="first" value="${esc(p.first)}" required maxlength="40" autocomplete="given-name"></label><label>שם משפחה<input name="last" value="${esc(p.last)}" required maxlength="40" autocomplete="family-name"></label></div>
+  <div class="f2"><label>מספר תעודת זהות<input name="idn" inputmode="numeric" dir="ltr" maxlength="9" autocomplete="off" placeholder="${p.idn?esc(p.idn):'9 ספרות'}"${p.idn?'':' required'}></label><label>תאריך לידה<input type="date" name="dob" value="${esc(p.dob)}" required autocomplete="bday"></label></div>
+  <div class="f2"><label>רחוב ומספר בית<input name="street" value="${esc(p.street)}" required maxlength="80" autocomplete="street-address"></label><label>עיר<input name="city" value="${esc(p.city)}" required maxlength="40" autocomplete="address-level2"></label></div>
+  <label>אימייל (לא חובה)<input type="email" name="email" dir="ltr" value="${esc(p.email)}" maxlength="80" autocomplete="email"></label>
+  ${p.idn?'<p class="small mute" style="margin:0">מספר תעודת הזהות שמור. כדי לשנות אותו כותבים אותו מחדש.</p>':''}
+  <div><button class="btn y">שמירה</button></div></form>
+ <form class="card stack-f" data-form="dbank" data-bk="${bsel==='other'?'other':''}"><div class="hd" style="margin:0"><h2>2. חשבון בנק</h2><span class="sp"></span>${sv(st.bank)}</div>
+  <p class="small mute" style="margin:0">לחשבון הזה תיכנס המשכורת. הוא צריך להיות על שמך.</p>
+  <div class="f2"><label>בנק<select name="bank" required><option value="">בוחרים בנק</option>${BANKS.map(([c,nm])=>`<option value="${c}"${bsel===c?' selected':''}>${nm} (${c})</option>`).join('')}<option value="other"${bsel==='other'?' selected':''}>בנק אחר</option></select></label>
+  <label class="oth">קוד הבנק<input name="bankx" inputmode="numeric" dir="ltr" maxlength="3" value="${known?'':esc(b.bank)}"></label><label class="oth">שם הבנק<input name="bname" maxlength="40" value="${known?'':esc(b.bname)}"></label></div>
+  <div class="f2"><label>מספר סניף<input name="branch" inputmode="numeric" dir="ltr" maxlength="3" value="${esc(b.branch)}" required></label><label>מספר חשבון<input name="acct" inputmode="numeric" dir="ltr" maxlength="13" autocomplete="off" placeholder="${b.acct?esc(b.acct):''}"${b.acct?'':' required'}></label></div>
+  <label>שם בעל החשבון<input name="holder" value="${esc(holder)}" required maxlength="80"></label>
+  ${b.acct?'<p class="small mute" style="margin:0">מספר החשבון שמור. כדי לשנות אותו כותבים אותו מחדש.</p>':''}
+  <div><button class="btn y">שמירה</button></div></form></div>
+ <div class="stack-f">
+ <div class="card stack-f"><div class="hd" style="margin:0"><h2>3. צילום תעודת זהות</h2><span class="sp"></span>${f.id.length?'<span class="pill ok">✓ הועלה</span>':''}</div>
+  <p style="margin:0">מצלמים את תעודת הזהות ואת הספח. הספח חשוב: לפיו מקבלים נקודות זיכוי על ילדים.</p>
+  ${fileList('id',f.id,{eid})}<div>${upBtn('id',f.id.length?'+ עוד צילום':'+ צילום או קובץ',{y:!f.id.length,eid})}</div></div>
+ <div class="card stack-f"><div class="hd" style="margin:0"><h2>4. טופס 101 לשנת ${Y}</h2><span class="sp"></span>${st.f101?'<span class="pill ok">✓ הועלה</span>':''}</div>
+  <ol style="margin:0;padding-inline-start:20px;line-height:1.8"><li>מורידים את הטופס ומדפיסים.</li><li>ממלאים את כל החלקים, מסמנים את מה שמגיע לך, וחותמים.</li><li>מצלמים את שני העמודים ומעלים כאן, יחד עם האישורים שהטופס מבקש לצרף.</li></ol>
+  ${fileList('f101',f.f101,{eid})}<div class="hd" style="margin:0">${dl}${upBtn('f101',st.f101?'+ עוד עמוד':'+ העלאת הטופס החתום',{y:!st.f101,eid})}</div></div></div></div>
+ <p class="small mute">אחרי השמירה מוצגות כאן רק 3 הספרות האחרונות של תעודת הזהות ושל מספר החשבון. את הקבצים שהעלית אפשר למחוק ולהעלות מחדש, אבל רק המנהל יכול לפתוח אותם.</p>`}
+function docsModal(id){DOCS={eid:id,d:null,st:null,err:''};loadDocs(id);openM(docsView)}
+function docsView(){const id=DOCS.eid,e=S.staff[id];if(!e)return '<p>העובד לא נמצא.</p>';
+ if(!DOCS.d)return `<h2>המסמכים של ${esc(e.name)}</h2><p class="mute">${esc(DOCS.err||'טוען…')}</p>`;
+ const d=DOCS.d,st=DOCS.st||{},p=d.p||{},b=d.bank||{},f=d.files||{},n=docN(st),Y=new Date().getFullYear();
+ const row=(k,v)=>v?`<dt>${k}</dt><dd>${v}</dd>`:'',when=x=>x&&x.at?`<span class="small mute">${x.by==='mgr'?'מולא על ידך ':'מולא '}${esc(ago(x.at))}</span>`:'';
+ return `<h2>המסמכים של ${esc(e.name)}</h2><div style="margin-top:12px">${docSteps(st)}</div>
+ <div class="card"><div class="hd" style="margin:0 0 8px"><h2>פרטים אישיים</h2><span class="sp"></span>${when(p)}</div>${p.first?`<dl class="kv">${row('שם מלא',esc(p.first+' '+p.last))}${row('תעודת זהות',T(p.idn))}${row('תאריך לידה',esc(dmy(p.dob)))}${row('כתובת',esc([p.street,p.city].filter(Boolean).join(', ')))}${row('טלפון',T(e.phone||''))}${row('אימייל',p.email?T(p.email):'')}${row('תחילת עבודה',esc(dmy(e.since)))}</dl>`:'<p class="mute" style="margin:0">עוד לא מולאו.</p>'}</div>
+ <div class="card"><div class="hd" style="margin:0 0 8px"><h2>חשבון בנק</h2><span class="sp"></span>${when(b)}</div>${b.acct?`<dl class="kv">${row('בנק',esc(b.bname||bankName(b.bank))+' '+T('('+b.bank+')'))}${row('סניף',T(b.branch))}${row('מספר חשבון',T(b.acct))}${row('בעל החשבון',esc(b.holder))}</dl>`:'<p class="mute" style="margin:0">עוד לא מולא.</p>'}
+  ${b.chAt?`<div class="note" style="margin:10px 0 0">החשבון שונה ${esc(ago(b.chAt))} ${b.chBy==='emp'?'על ידי העובד':'על ידך'}.${b.prev?` הקודם: ${esc(b.prev.bname||bankName(b.prev.bank))}, סניף ${esc(b.prev.branch)}, חשבון ${T(b.prev.acct)}`:''}</div>`:''}</div>
+ <div class="card stack-f"><h2>צילום תעודת זהות</h2>${fileList('id',f.id,{mgr:1,eid:id})||'<p class="mute" style="margin:0">עוד לא הועלה.</p>'}<div>${upBtn('id','+ העלאה',{eid:id})}</div></div>
+ <div class="card stack-f"><h2>טופס 101</h2>${fileList('f101',f.f101,{mgr:1,eid:id})||'<p class="mute" style="margin:0">עוד לא הועלה.</p>'}${(f.f101||[]).length&&!st.f101?`<p style="margin:0;color:var(--red)">אין טופס לשנת ${Y}. צריך טופס חדש בתחילת כל שנה.</p>`:''}<div>${upBtn('f101','+ העלאה',{eid:id})}</div></div>
+ <div class="hd" style="margin-top:4px">${n?'<button class="btn y" data-act="dcopy">העתקת הפרטים לרואה החשבון</button>':''}${n<4?remindLink(id,st):''}<button class="btn" data-act="asdocs" data-id="${esc(id)}">מילוי במקום העובד</button></div>
+ <p class="small mute" style="margin:0">את הקבצים מורידים ב"הצגה" ושולחים לרואה החשבון יחד עם הפרטים. "מילוי במקום העובד" פותח את המסך שלו, למשל כשקיבלת את הפרטים על דף.</p>`}
+function remindLink(id,st,sm){const e=S.staff[id]||{},ph=String(e.phone||'').replace(/\D/g,''),intl=ph.startsWith('0')?'972'+ph.slice(1):ph;if(!intl)return '';
+ const msg=`היי ${String(e.name||'').split(' ')[0]}, כדי להכין לך תלוש שכר חסרים לי ממך: ${docMiss(st).join(', ')}.\nנכנסים לאפליקציה של המשמרות ${location.origin}, ללשונית "המסמכים שלי", וממלאים שם. זה לוקח כמה דקות. תודה!`;
+ return `<a class="btn ${sm?'sm ':''}g" href="https://wa.me/${esc(intl)}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">תזכורת בוואטסאפ</a>`}
+function docsAllView(){const L=staffList(),Y=new Date().getFullYear(),c=ok=>ok?'<span class="pill ok">✓</span>':'<span class="pill bad">חסר</span>',done=L.filter(([id])=>docN(S.docsum[id])===4).length;
+ return `<h2>מסמכים לתלוש</h2><p class="mute" style="margin:6px 0 12px">${done} מתוך ${L.length} עובדים הגישו הכול. כל עובד ממלא ומעלה בעצמו, בלשונית "המסמכים שלי" באפליקציה שלו.</p>
+ <table class="stack"><thead><tr><th>עובד</th><th>פרטים</th><th>בנק</th><th>ת״ז</th><th>101 ל־${Y}</th><th></th></tr></thead><tbody>${L.map(([id])=>{const s=S.docsum[id]||{};return `<tr><td>${nameDot(id)}</td><td>${c(s.p)}</td><td>${c(s.bank)}</td><td>${c(s.id>0)}</td><td>${c(s.f101>0)}</td><td><div class="hd" style="margin:0;justify-content:flex-end"><button class="btn sm" data-act="docs" data-id="${esc(id)}">פתיחה</button>${docN(s)<4?remindLink(id,s,1):''}</div></td></tr>`}).join('')||'<tr><td colspan="6" class="mute">אין עובדים פעילים</td></tr>'}</tbody></table>`}
+function docText(id){const e=S.staff[id]||{},d=DOCS.d||{},p=d.p||{},b=d.bank||{},pay=S.pay[id]||{};
+ return [p.first?p.first+' '+p.last:e.name,p.idn?'ת.ז. '+p.idn:'',p.dob?'תאריך לידה: '+dmy(p.dob):'',p.street?'כתובת: '+p.street+', '+p.city:'',e.phone?'טלפון: '+e.phone:'',p.email?'אימייל: '+p.email:'',e.since?'תחילת עבודה: '+dmy(e.since):'',
+  pay.type==='monthly'?(+pay.salary?'משכורת חודשית: ₪'+pay.salary:''):(+pay.rate?'שכר לשעה: ₪'+pay.rate:''),+pay.travel?'נסיעות ליום עבודה: ₪'+pay.travel:'',
+  b.acct?'בנק: '+(b.bname||bankName(b.bank))+' ('+b.bank+'), סניף '+b.branch+', חשבון '+b.acct:'',b.holder?'בעל החשבון: '+b.holder:''].filter(Boolean).join('\n')}
+function tplCard(){const t=S.f101tpl;
+ return `<div class="card"><h2>טופס 101 לעובדים</h2><p>${t?`העובדים מורידים את הטופס שהעלית: <b>${esc(t.name)}</b> <span class="small mute">(${esc(ago(t.at))})</span>`:'כרגע העובדים מקבלים קישור לטופס הרשמי באתר רשות המסים. אפשר להעלות כאן במקומו עותק PDF שבו כבר מילאת את פרטי המעסיק (חלק א), כדי שהעובדים לא יצטרכו.'}</p>
+ <div class="hd" style="margin:0">${t?'<button class="btn sm" data-act="f101dl">הורדה</button>':''}<label class="btn sm">${t?'החלפה':'העלאת טופס עם פרטי המעסיק'}<input type="file" data-up101="1" accept="application/pdf" hidden></label>${t?'<button class="btn sm danger" data-act="f101del">הסרה</button>':''}</div>
+ <p class="small mute" style="margin:10px 0 0">טופס 101 מתחדש בכל שנה. בתחילת ינואר מעלים כאן את הטופס של השנה החדשה, וכל עובד מגיש טופס חדש.</p></div>`}
+// Phone photos are shrunk to a sharp JPEG of at most 2000px before they go up; PDFs go as they are.
+async function shrink(file){if(!/^image\//.test(file.type)&&!/\.(heic|heif)$/i.test(file.name))return file;
+ try{let src,w,h,close=()=>{};
+  if(window.createImageBitmap){src=await createImageBitmap(file);w=src.width;h=src.height;close=()=>src.close&&src.close()}
+  else{const u=URL.createObjectURL(file);src=await new Promise((ok,no)=>{const i=new Image();i.onload=()=>ok(i);i.onerror=no;i.src=u});w=src.naturalWidth;h=src.naturalHeight;close=()=>URL.revokeObjectURL(u)}
+  const k=Math.min(1,2000/Math.max(w,h)),c=document.createElement('canvas');c.width=Math.round(w*k);c.height=Math.round(h*k);c.getContext('2d').drawImage(src,0,0,c.width,c.height);close();
+  const out=await new Promise(r=>c.toBlob(r,'image/jpeg',.85));if(out&&(out.size<file.size||!/jpe?g/i.test(file.type)))return out}catch(e){}
+ return file}
+async function rawUp(url,blob){let r;
+ try{r=await fetch(url,{method:'POST',headers:{authorization:'Bearer '+TOKEN,'content-type':blob.type||'application/octet-stream'},body:blob,cache:'no-store'})}catch(e){throw{msg:'אין חיבור לאינטרנט. נסו שוב'}}
+ let j={};try{j=await r.json()}catch(e){}
+ if(r.status===401){logout(j.error||'צריך להתחבר מחדש');throw{msg:j.error||'צריך להתחבר מחדש',quiet:true}}
+ if(!r.ok)throw{msg:j.error||'ההעלאה לא הצליחה. נסו שוב'};return j}
+async function upload(input){const k=input.dataset.up,eid=input.dataset.eid||'',files=[...input.files];input.value='';if(!files.length)return;
+ const lbl=input.closest('label');if(lbl)lbl.setAttribute('aria-busy','true');let ok=0;
+ try{for(const f of files){const b=await shrink(f);if(b.size>4194304){toast(f.name+' גדול מדי. אפשר עד 4MB, או לצלם אותו במקום');continue}
+   const name=(b===f?f.name:f.name.replace(/\.[a-z0-9]{2,5}$/i,'')+'.jpg').slice(0,80),q=new URLSearchParams({k,name});if(eid)q.set('eid',eid);if(k==='f101')q.set('y',String(new Date().getFullYear()));
+   try{await rawUp('/api/docfile?'+q,b);ok++}catch(e){if(!e.quiet)toast(e.msg);break}}
+  if(ok)toast(ok>1?'הועלו '+ok+' קבצים':'הקובץ הועלה')}
+ finally{if(lbl&&lbl.isConnected)lbl.removeAttribute('aria-busy');load();if(eid&&DOCS.eid===eid)loadDocs(eid)}}
+async function upTpl(input){const f=input.files[0];input.value='';if(!f)return;
+ if(f.type&&f.type!=='application/pdf')return toast('מעלים את הטופס כקובץ PDF');if(f.size>4194304)return toast('הקובץ גדול מדי. אפשר עד 4MB');
+ const lbl=input.closest('label');if(lbl)lbl.setAttribute('aria-busy','true');
+ try{await rawUp('/api/form101?'+new URLSearchParams({name:f.name.slice(0,80)}),f);toast('הטופס הועלה. מעכשיו העובדים מורידים את הגרסה הזו')}catch(e){if(!e.quiet)toast(e.msg)}
+ finally{if(lbl&&lbl.isConnected)lbl.removeAttribute('aria-busy');load()}}
+async function getBlob(path){let r;try{r=await fetch('/api/'+path,{headers:{authorization:'Bearer '+TOKEN},cache:'no-store'})}catch(e){throw{msg:'אין חיבור לאינטרנט. נסו שוב'}}
+ if(!r.ok){let j={};try{j=await r.json()}catch(e){}throw{msg:j.error||'לא הצלחנו לפתוח את הקובץ'}}return r.blob()}
+function openBlob(blob,name){if(BURL)URL.revokeObjectURL(BURL);const u=BURL=URL.createObjectURL(blob),img=/^image\/(jpeg|png|webp)$/.test(blob.type);
+ openM(()=>`<h2>${esc(name)}</h2>${img?`<img class="docimg" src="${u}" alt="${esc(name)}">`:`<p class="mute">${blob.type==='application/pdf'?'קובץ PDF':'קובץ'} · ${fsz(blob.size)}</p>`}<div class="hd" style="margin-top:14px"><a class="btn y" href="${u}" target="_blank" rel="noopener">פתיחה</a><a class="btn" href="${u}" download="${esc(name)}">הורדה</a><button class="btn" data-act="back">חזרה</button></div>`)}
 
 /* ---------- till report (סגירת קופה): the till total and how many people came ---------- */
 // Pub labor per business day: hourly pay and travel of everyone who clocked in that day, without the brewery roles.
@@ -594,8 +720,8 @@ function tillTSV(){const rows=tillRows().filter(([,r])=>r).reverse(),L=[['תאר
 function tillMonthsTSV(){const L=[['חודש','ימי פתיחה','סכום הקופה','אנשים','ממוצע לאדם','ממוצע ליום'].join('\t')];
  for(const[ym,x]of tillMonths().reverse())L.push([ymTxt(ym),x.days,Math.round(x.total),x.guests,x.guests?Math.round(x.total/x.guests):'',x.days?Math.round(x.total/x.days):''].join('\t'));
  return L.join('\n')}
-function copyTxt(txt){const manual=()=>openM(()=>`<h2>העתקה</h2><p class="mute">מסמנים הכול ומעתיקים, ואז מדביקים באקסל או בגיליון.</p><textarea readonly style="min-height:260px">${esc(txt)}</textarea>`);
- try{navigator.clipboard.writeText(txt).then(()=>toast('הטבלה הועתקה. אפשר להדביק באקסל'),manual)}catch(e){manual()}}
+function copyTxt(txt,ok){const manual=()=>openM(()=>`<h2>העתקה</h2><p class="mute">מסמנים הכול ומעתיקים${ok?'':', ואז מדביקים באקסל או בגיליון'}.</p><textarea readonly style="min-height:260px">${esc(txt)}</textarea>`);
+ try{navigator.clipboard.writeText(txt).then(()=>toast(ok||'הטבלה הועתקה. אפשר להדביק באקסל'),manual)}catch(e){manual()}}
 
 /* ---------- actions ---------- */
 function clockIn(id,btn){const t=NOW();let sid=null;
@@ -659,6 +785,13 @@ const A={
  tilldel:async(d,b)=>{if(!armed(b))return;const j=await call('tilldel',{date:d.d},'הסגירה נמחקה',b);if(j)closeAll()},
  tillcopy:()=>copyTxt(tillTSV()),tillcopym:()=>copyTxt(tillMonthsTSV()),
  tillmonth:d=>{const[y,m]=d.m.split('-').map(Number);mY=y;mM=m-1;render();load()},
+ docs:d=>docsModal(d.id),docsall:()=>openM(docsAllView),
+ asdocs:d=>{asEmp=d.id;closeAll();location.hash='docs';render()},
+ dcopy:()=>{if(DOCS.eid)copyTxt(docText(DOCS.eid),'הפרטים הועתקו. אפשר להדביק במייל או בוואטסאפ לרואה החשבון')},
+ ddel:async(d,b)=>{if(!armed(b))return;const j=await call('docdel',{eid:d.eid||undefined,k:d.k,fid:d.f},'הקובץ נמחק',b);if(j&&d.eid&&DOCS.eid===d.eid)loadDocs(d.eid)},
+ dview:async(d,b)=>{b.setAttribute('aria-busy','true');try{openBlob(await getBlob('docfile?eid='+encodeURIComponent(d.eid)+'&fid='+encodeURIComponent(d.f)),d.n)}catch(e){toast(e.msg)}finally{if(b.isConnected)b.removeAttribute('aria-busy')}},
+ f101dl:async(d,b)=>{b.setAttribute('aria-busy','true');try{openBlob(await getBlob('form101'),(S.f101tpl&&S.f101tpl.name)||'טופס 101.pdf')}catch(e){toast(e.msg)}finally{if(b.isConnected)b.removeAttribute('aria-busy')}},
+ f101del:async(d,b)=>{if(armed(b))call('form101del',{},'הטופס הוסר. העובדים יקבלו קישור לטופס הרשמי',b)},
  pk:d=>{if(d.k==='⌫')PIN.b=PIN.b.slice(0,-1);else if(PIN.b.length<4)PIN.b+=d.k;if(PIN.b.length===4){const b=PIN.b;PIN.b='';PIN.ok(b);return}paintM()}
 };
 const F={
@@ -688,6 +821,12 @@ const F={
   await call('cfg',{roles,day:fd.get('day'),night:fd.get('night'),brk:fd.get('brk'),lockH:fd.get('lockH'),sbOn:fd.get('sbOn')==='1',sbFrom:fd.get('sbFrom'),sbTo:fd.get('sbTo')},'ההגדרות נשמרו',f.querySelector('button'))},
  tpl:async(fd,f)=>{const j=await call('tpl',{tpl:readTpl(f)},'המשמרות הקבועות נשמרו והסידור עודכן',f.querySelector('button.y'));if(j){TPL=null;lastV=''}},
  password:async(fd,f)=>{try{const j=await api('password',{old:fd.get('old'),code:fd.get('code')});setTok(j.token);f.reset();toast('הסיסמה הוחלפה')}catch(e){toast(e.msg)}},
+ dp:async(fd,f)=>{const idn=String(fd.get('idn')||'').replace(/\D/g,'');if(idn&&!idOK(idn))return toast('מספר תעודת הזהות לא תקין. בודקים שכל 9 הספרות נכונות');
+  const j=await call('docs',{sec:'p',eid:asEmp||undefined,first:fd.get('first'),last:fd.get('last'),idn,dob:fd.get('dob'),street:fd.get('street'),city:fd.get('city'),email:fd.get('email')},'הפרטים האישיים נשמרו',f.querySelector('button.y'));
+  if(j){const i=f.querySelector('[name=idn]');if(i)i.value='';const h=document.querySelector('form[data-form=dbank] [name=holder]');if(h&&!h.value.trim())h.value=(String(fd.get('first')||'').trim()+' '+String(fd.get('last')||'').trim()).trim();if(asEmp)loadDocs(asEmp)}},
+ dbank:async(fd,f)=>{const sel=fd.get('bank'),oth=sel==='other',bank=oth?String(fd.get('bankx')||'').replace(/\D/g,''):sel;if(!bank)return toast(oth?'חסר קוד הבנק':'בוחרים בנק');
+  const j=await call('docs',{sec:'bank',eid:asEmp||undefined,bank,bname:oth?fd.get('bname'):bankName(sel),branch:fd.get('branch'),acct:String(fd.get('acct')||'').replace(/\D/g,''),holder:fd.get('holder')},'פרטי הבנק נשמרו',f.querySelector('button.y'));
+  if(j){const i=f.querySelector('[name=acct]');if(i)i.value='';if(asEmp)loadDocs(asEmp)}},
  mypin:async(fd,f)=>{try{const j=await api('mypin',{old:fd.get('old'),code:fd.get('code')});setTok(j.token);f.reset();['mp-o','mp-n'].forEach(i=>{const el=$('#'+i);if(el)el.value=''});toast('הקוד הוחלף')}catch(e){toast(e.msg)}}
 };
 document.addEventListener('click',e=>{const b=e.target.closest('[data-act]');if(!b)return;const f=A[b.dataset.act];if(f){e.preventDefault();f(b.dataset,b)}});
@@ -695,6 +834,9 @@ $('#modal').addEventListener('click',e=>{if(e.target===e.currentTarget)closeM()}
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&M.length){closeM();return}if((e.key==='Enter'||e.key===' ')&&e.target.matches&&e.target.matches('[role=button][data-act]')){e.preventDefault();e.target.click()}});
 document.addEventListener('submit',e=>{const f=e.target.closest('form[data-form]');if(!f)return;e.preventDefault();const h=F[f.dataset.form];if(h)h(new FormData(f),f)});
 document.addEventListener('change',e=>{if(e.target.name==='type'){const f=e.target.closest('form');if(f)f.dataset.type=e.target.value}
+ if(e.target.matches&&e.target.matches('input[type=file][data-up]')){upload(e.target);return}
+ if(e.target.matches&&e.target.matches('input[type=file][data-up101]')){upTpl(e.target);return}
+ if(e.target.name==='bank'){const f=e.target.closest('form[data-form=dbank]');if(f)f.dataset.bk=e.target.value==='other'?'other':''}
  if(e.target.name==='date'&&e.target.closest('form[data-form=till]')&&/^\d{4}-\d{2}-\d{2}$/.test(e.target.value)){TD=e.target.value;lastFn=null;paintM()}});
 document.addEventListener('input',e=>{const f=e.target.closest&&e.target.closest('form[data-form=till]');if(f)tillLive(f)});
 addEventListener('hashchange',()=>{render();scrollTo(0,0)});

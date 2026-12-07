@@ -159,10 +159,11 @@ async function state(sess, url) {
   let m = url.searchParams.get('m'); if (!ymOK(m)) m = cur
   const shM = [...new Set([prev, cur, ymAdd(cur, 1), ymAdd(cur, 2), m])]
   const tM = [...new Set([prev, cur, m])]
-  const fixed = ['cfg', 'staff', 'auth', 'pay', 'reqs', 'sys/manager', 'log/' + prev, 'log/' + cur, 'tillsum']
+  const fixed = ['cfg', 'staff', 'auth', 'pay', 'reqs', 'sys/manager', 'log/' + prev, 'log/' + cur, 'tillsum', 'docs', 'sys/form101meta']
   const keys = [...fixed, ...shM.map(k => 'shifts/' + k), ...tM.map(k => 'time/' + k), ...tM.map(k => 'till/' + k)]
   const docs = await Promise.all(keys.map(read))
-  const [cfg, staff, auth, pay, reqs, mgr, logP, logC, tillsum] = docs.slice(0, fixed.length).map(x => x || {})
+  const [cfg, staff, auth, pay, reqs, mgr, logP, logC, tillsum, edocs, f101m] = docs.slice(0, fixed.length).map(x => x || {})
+  const f101tpl = f101m.at ? { name: f101m.name, size: f101m.size, at: f101m.at } : null
   const shifts = {}; docs.slice(fixed.length, fixed.length + shM.length).forEach(d => Object.assign(shifts, d || {}))
   const time = {}
   for (const d of docs.slice(fixed.length + shM.length, fixed.length + shM.length + tM.length)) for (const [eid, ps] of Object.entries(d || {})) time[eid] = Object.assign(time[eid] || {}, ps)
@@ -179,14 +180,16 @@ async function state(sess, url) {
   const log = Object.assign({}, logP, logC)
   if (sess.r === 'mgr') {
     const hasPin = {}; for (const id of Object.keys(staff)) hasPin[id] = !!auth[id]
-    return { me, cfg, tpl: tplOf(cfg), staff, shifts, time, reqs, pay, log, hasPin, till, tillsum, mgrName: mgr.name, now }
+    // Documents: only their status here. The details and files are fetched when the manager opens them.
+    const docsum = {}; for (const [id, d] of Object.entries(edocs)) docsum[id] = docStatus(d)
+    return { me, cfg, tpl: tplOf(cfg), staff, shifts, time, reqs, pay, log, hasPin, till, tillsum, docsum, f101tpl, mgrName: mgr.name, now }
   }
   const myPay = pay[sess.eid] ? { type: pay[sess.eid].type, rate: pay[sess.eid].rate, salary: pay[sess.eid].salary, travel: pay[sess.eid].travel } : null
   // A shift lead sees only the till reports they may still fill in: today and yesterday.
   const myTill = {}
   if (isLead(staff[sess.eid])) { const bd = bizDay(now); for (const ds of [bd, addDays(bd, -1)]) if (till[ds]) myTill[ds] = till[ds] }
   return {
-    me, cfg, staff: pub, shifts, log, mgrName: mgr.name, now, till: myTill,
+    me, cfg, staff: pub, shifts, log, mgrName: mgr.name, now, till: myTill, mydocs: myDocs(edocs[sess.eid]), f101tpl,
     time: { [sess.eid]: time[sess.eid] || {} }, reqs: { [sess.eid]: reqs[sess.eid] || {} }, pay: myPay ? { [sess.eid]: myPay } : {},
   }
 }
@@ -479,6 +482,7 @@ async function delStaff(sess, b) {
   const docs = await Promise.all(months.map(m => read('time/' + m)))
   if (docs.some(d => d && d[eid] && Object.values(d[eid]).some(Boolean))) bad('יש שעות רשומות על ' + staff[eid].name + ', ולכן אפשר רק לסיים העסקה. ככה השעות והשכר נשמרים', 409)
   await dropFromFuture(eid)
+  await dropDocs(eid)
   for (const key of ['staff', 'pay', 'auth', 'reqs']) await mutate(key, d => { if (!d[eid]) return undefined; delete d[eid]; return d })
 }
 
@@ -624,6 +628,181 @@ async function delTill(sess, b) {
   const ds = String(b.date || ''); if (!dOK(ds)) bad('חסר תאריך')
   await mutate('till/' + ds.slice(0, 7), d => { if (!d[ds]) return undefined; delete d[ds]; return d })
   await tillSum(ds.slice(0, 7))
+}
+
+/* ---------- employee documents for payroll: personal details, bank account, ID photo, the signed Form 101 ---------- */
+// The employee fills these in and uploads; only the manager reads them back in full. The employee's own view
+// shows the last digits of the ID number and of the account, so a borrowed phone or a guessed code reveals little.
+// 'docs' holds the details and the list of files; each file is a binary blob at docf/<eid>/<fid>.
+const DOC_MAX = 4 * 1024 * 1024
+const DOC_KINDS = { id: 4, f101: 6 } // how many files of each kind an employee may keep
+const yearIL = () => +parts(Date.now()).year
+const idOK = s => {
+  s = String(s || '').replace(/\D/g, ''); if (s.length < 5 || s.length > 9) return false
+  s = s.padStart(9, '0'); let t = 0
+  for (let i = 0; i < 9; i++) { let d = +s[i] * (i % 2 + 1); if (d > 9) d -= 9; t += d }
+  return t % 10 === 0
+}
+const tail = (s, n = 3) => (s ? '•'.repeat(Math.max(0, String(s).length - n)) + String(s).slice(-n) : '')
+function docStatus(d) {
+  d = d || {}; const p = d.p || {}, b = d.bank || {}, f = d.files || {}, y = yearIL()
+  return {
+    p: !!(p.first && p.last && p.idn && p.dob && p.street && p.city),
+    bank: !!(b.bank && b.branch && b.acct && b.holder),
+    id: (f.id || []).length,
+    f101: (f.f101 || []).filter(x => x.y === y).length,
+    f101y: Math.max(0, ...(f.f101 || []).map(x => x.y || 0)),
+    chAt: b.chAt || 0, chBy: b.chBy || '',
+  }
+}
+const docDone = s => !!(s && s.p && s.bank && s.id && s.f101)
+function myDocs(d) {
+  d = d || {}; const p = d.p || {}, b = d.bank || {}, f = d.files || {}
+  const files = k => (f[k] || []).map(x => ({ fid: x.fid, name: x.name, size: x.size, at: x.at, y: x.y }))
+  return {
+    p: { first: p.first || '', last: p.last || '', idn: tail(p.idn), dob: p.dob || '', street: p.street || '', city: p.city || '', email: p.email || '' },
+    bank: { bank: b.bank || '', bname: b.bname || '', branch: b.branch || '', acct: tail(b.acct), holder: b.holder || '' },
+    files: { id: files('id'), f101: files('f101') }, st: docStatus(d),
+  }
+}
+function sniff(b) {
+  const s = (a, z) => b.subarray(a, z).toString('latin1')
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg'
+  if (s(0, 8) === '\x89PNG\r\n\x1a\n') return 'image/png'
+  if (s(0, 4) === 'RIFF' && s(8, 12) === 'WEBP') return 'image/webp'
+  if (s(0, 5) === '%PDF-') return 'application/pdf'
+  if (s(4, 8) === 'ftyp' && /^(heic|heix|hevc|heim|heis|mif1|msf1)$/.test(s(8, 12))) return 'image/heic'
+  return null
+}
+async function readUpload(req) {
+  if ((+req.headers.get('content-length') || 0) > DOC_MAX) bad('הקובץ גדול מדי. אפשר עד 4MB', 413)
+  const ab = await req.arrayBuffer()
+  if (!ab.byteLength) bad('הקובץ ריק')
+  if (ab.byteLength > DOC_MAX) bad('הקובץ גדול מדי. אפשר עד 4MB', 413)
+  const buf = Buffer.from(ab), type = sniff(buf)
+  if (!type) bad('אפשר להעלות רק תמונה או קובץ PDF', 415)
+  return { ab, buf, type }
+}
+const fileName = (s, def) => clean(s, 80).replace(/[\\/:*?"<>|\u0000-\u001f]/g, '') || def
+const docEid = (sess, v, staff) => { const eid = sess.r === 'mgr' ? clean(v, 40) : sess.eid; if (!staff[eid]) bad('העובד לא נמצא', 404); return eid }
+async function docNote(eid, name, before, after, bankChanged) {
+  try {
+    if (bankChanged) await notify({ title: 'פרטי חשבון הבנק שונו', body: name + ' עדכן/ה את חשבון הבנק לתלוש. כדאי לוודא שזה באמת הוא/היא לפני המשכורת', tag: 'bank-' + eid, url: '/#team' })
+    if (!docDone(before) && docDone(after)) await notify({ title: 'המסמכים לתלוש הושלמו', body: name + ' מילא/ה פרטים אישיים וחשבון בנק, והעלה/תה צילום תעודת זהות וטופס 101 לשנת ' + yearIL(), tag: 'docs-' + eid, url: '/#team' })
+  } catch (e) { console.error('notify docs', e) }
+}
+async function saveDocs(sess, b) {
+  const staff = (await read('staff')) || {}, eid = docEid(sess, b.eid, staff)
+  const by = sess.r === 'mgr' ? 'mgr' : 'emp', now = Date.now()
+  let before = null, after = null, bankChanged = false
+  await mutate('docs', d => {
+    const cur = d[eid] || {}; before = docStatus(cur)
+    if (b.sec === 'p') {
+      const o = cur.p || {}, idRaw = String(b.idn || '').replace(/\D/g, '')
+      const p = { first: clean(b.first, 40), last: clean(b.last, 40), idn: idRaw || o.idn || '', dob: dOK(b.dob) ? b.dob : '', street: clean(b.street, 80), city: clean(b.city, 40), email: clean(b.email, 80).toLowerCase() }
+      if (!p.first || !p.last) bad('חסרים שם פרטי ושם משפחה')
+      if (!p.idn) bad('חסר מספר תעודת זהות')
+      if (idRaw && !idOK(idRaw)) bad('מספר תעודת הזהות לא תקין. בודקים שכל 9 הספרות נכונות, כולל ספרת הביקורת')
+      p.idn = p.idn.padStart(9, '0')
+      if (!p.dob) bad('חסר תאריך לידה')
+      const age = (now - Date.parse(p.dob)) / (365.25 * 864e5)
+      if (!(age > 13 && age < 100)) bad('תאריך הלידה לא נראה נכון')
+      if (!p.street || !p.city) bad('חסרה כתובת: רחוב ומספר בית, ועיר')
+      if (p.email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(p.email)) bad('כתובת האימייל לא תקינה')
+      cur.p = { ...p, at: now, by }
+    } else if (b.sec === 'bank') {
+      const o = cur.bank || {}, acctRaw = String(b.acct || '').replace(/\D/g, '')
+      const nb = { bank: String(b.bank || '').replace(/\D/g, '').replace(/^0+(?=\d)/, '').slice(0, 3), bname: clean(b.bname, 40), branch: String(b.branch || '').replace(/\D/g, ''), acct: acctRaw || o.acct || '', holder: clean(b.holder, 80) }
+      if (!nb.bank) bad('חסר הבנק')
+      if (!nb.branch || nb.branch.length > 3) bad('מספר הסניף לא תקין. הוא עד 3 ספרות')
+      if (!nb.acct) bad('חסר מספר חשבון')
+      if (acctRaw && (acctRaw.length < 4 || acctRaw.length > 13)) bad('מספר החשבון לא תקין')
+      if (!nb.holder) bad('חסר שם בעל החשבון')
+      const changed = !!o.acct && (o.acct !== nb.acct || o.bank !== nb.bank || o.branch !== nb.branch)
+      cur.bank = { ...nb, at: now, by }
+      if (changed) { cur.bank.chAt = now; cur.bank.chBy = by; cur.bank.prev = { bank: o.bank, bname: o.bname || '', branch: o.branch, acct: tail(o.acct), at: o.at || 0 } }
+      else for (const k of ['chAt', 'chBy', 'prev']) if (o[k]) cur.bank[k] = o[k]
+      bankChanged = changed && by === 'emp'
+    } else bad('לא ברור מה לשמור')
+    cur.at = now; d[eid] = cur; after = docStatus(cur)
+    return d
+  })
+  if (by === 'emp') BG(docNote(eid, staff[eid].name, before, after, bankChanged))
+  return { st: after }
+}
+async function docUpload(sess, req, url) {
+  const staff = (await read('staff')) || {}, eid = docEid(sess, url.searchParams.get('eid'), staff)
+  const k = url.searchParams.get('k'); if (!DOC_KINDS[k]) bad('סוג המסמך לא ידוע')
+  const y0 = yearIL(), y = k === 'f101' ? (Math.round(+url.searchParams.get('y')) || y0) : 0
+  if (k === 'f101' && (y < y0 - 1 || y > y0 + 1)) bad('שנת המס לא תקינה')
+  const cur = ((await read('docs')) || {})[eid] || {}
+  if (((cur.files || {})[k] || []).length >= DOC_KINDS[k]) bad('יש כבר ' + DOC_KINDS[k] + ' קבצים כאן. מוחקים קובץ ישן ומעלים שוב', 409)
+  const { ab, buf, type } = await readUpload(req)
+  const fid = crypto.randomBytes(8).toString('hex'), now = Date.now(), by = sess.r === 'mgr' ? 'mgr' : 'emp'
+  const name = fileName(url.searchParams.get('name'), k === 'id' ? 'תעודת זהות' : 'טופס 101')
+  const key = 'docf/' + eid + '/' + fid
+  await retry(() => store().set(key, ab, { metadata: { type, name } }))
+  let before = null, after = null
+  try {
+    await mutate('docs', d => {
+      const c = d[eid] || {}; before = docStatus(c)
+      c.files = c.files || {}; const L = c.files[k] = c.files[k] || []
+      if (L.length >= DOC_KINDS[k]) bad('יש כבר ' + DOC_KINDS[k] + ' קבצים כאן. מוחקים קובץ ישן ומעלים שוב', 409)
+      const m = { fid, name, type, size: buf.length, at: now, by }; if (y) m.y = y
+      L.push(m); c.at = now; d[eid] = c; after = docStatus(c)
+      return d
+    })
+  } catch (e) { await store().delete(key).catch(() => {}); throw e }
+  if (by === 'emp') BG(docNote(eid, staff[eid].name, before, after, false))
+  return { fid, st: after }
+}
+async function docDel(sess, b) {
+  const staff = (await read('staff')) || {}, eid = docEid(sess, b.eid, staff), k = String(b.k || ''), fid = clean(b.fid, 40)
+  if (!DOC_KINDS[k]) bad('סוג המסמך לא ידוע')
+  let hit = false, st = null
+  await mutate('docs', d => {
+    const c = d[eid], L = c && c.files && c.files[k]; if (!L) return undefined
+    const i = L.findIndex(x => x.fid === fid); if (i < 0) return undefined
+    L.splice(i, 1); hit = true; c.at = Date.now(); st = docStatus(c); return d
+  })
+  if (!hit) bad('הקובץ כבר נמחק', 404)
+  await retry(() => store().delete('docf/' + eid + '/' + fid))
+  return { st }
+}
+async function docsFull(url) {
+  const eid = clean(url.searchParams.get('eid'), 40), d = ((await read('docs')) || {})[eid] || {}
+  return { eid, docs: d, st: docStatus(d) }
+}
+async function sendFile(key, def) {
+  const r = await retry(() => store().getWithMetadata(key, { type: 'arrayBuffer' }))
+  if (!r || !r.data) bad('הקובץ לא נמצא', 404)
+  const m = r.metadata || {}
+  return new Response(r.data, { headers: {
+    'content-type': m.type || 'application/octet-stream', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+    'content-disposition': "inline; filename*=UTF-8''" + encodeURIComponent(m.name || def),
+  } })
+}
+function docGet(url) {
+  const eid = String(url.searchParams.get('eid') || ''), fid = String(url.searchParams.get('fid') || '')
+  if (!/^[\w-]{1,40}$/.test(eid) || !/^[a-f0-9]{8,40}$/.test(fid)) bad('הקובץ לא נמצא', 404)
+  return sendFile('docf/' + eid + '/' + fid, 'file')
+}
+// Form 101 itself: the manager may upload a copy with the employer's part already filled in.
+// Without one the employees get a link to the official form on the Tax Authority site.
+async function tplUpload(req, url) {
+  const { ab, buf, type } = await readUpload(req)
+  if (type !== 'application/pdf') bad('מעלים כאן את הטופס כקובץ PDF', 415)
+  const name = fileName(url.searchParams.get('name'), 'טופס 101.pdf')
+  await retry(() => store().set('sys/form101', ab, { metadata: { type, name } }))
+  const meta = { name, size: buf.length, at: Date.now() }
+  await store().setJSON('sys/form101meta', meta)
+  return meta
+}
+async function tplDel() { await store().delete('sys/form101'); await store().delete('sys/form101meta') }
+async function dropDocs(eid) {
+  const d = ((await read('docs')) || {})[eid]; if (!d) return
+  for (const L of Object.values(d.files || {})) for (const f of L || []) await store().delete('docf/' + eid + '/' + f.fid).catch(() => {})
+  await mutate('docs', x => { if (!x[eid]) return undefined; delete x[eid]; return x })
 }
 
 /* ---------- settings and tablet ---------- */
@@ -785,6 +964,9 @@ const ROUTES = {
   pushtest: { roles: ['mgr'], fn: () => notify({ title: 'התראת ניסיון', body: 'מעכשיו תקבל כאן התראה על כל כניסה ויציאה מהמשמרת', tag: 'test', url: '/#now' }) },
   roll: { roles: ['mgr'], fn: () => roll(true, false) },
   till: { roles: ['mgr', 'emp'], fn: saveTill },
+  docs: { roles: ['mgr', 'emp'], fn: saveDocs },
+  docdel: { roles: ['mgr', 'emp'], fn: docDel },
+  form101del: { roles: ['mgr'], fn: tplDel },
   tilldel: { roles: ['mgr'], fn: delTill },
   mcpget: { roles: ['mgr'], fn: async () => ({ url: ORIGIN + '/api/mcp/' + await mcpKey(true) }) },
   mcpnew: { roles: ['mgr'], fn: async () => ({ url: ORIGIN + '/api/mcp/' + await mcpNewKey() }) },
@@ -807,10 +989,20 @@ export default async (req, context) => {
     const sess = await session(req)
     if (!sess) return json({ error: 'צריך להתחבר מחדש' }, 401)
     if (req.method === 'GET' && path === 'state') return json(await state(sess, url))
-    const r = ROUTES[path]
-    if (req.method !== 'POST' || !r) return json({ error: 'לא נמצא' }, 404)
-    if (!r.roles.includes(sess.r)) return json({ error: 'אין הרשאה לפעולה הזו' }, 403)
-    const out = (await r.fn(sess, await body())) || { ok: true }
+    const deny = () => json({ error: 'אין הרשאה לפעולה הזו' }, 403)
+    // Employee documents: the files go up and down as raw bytes, outside the JSON routes.
+    if (req.method === 'GET' && path === 'docs') return sess.r === 'mgr' ? json(await docsFull(url)) : deny()
+    if (req.method === 'GET' && path === 'docfile') return sess.r === 'mgr' ? await docGet(url) : deny()
+    if (req.method === 'GET' && path === 'form101') return sess.r === 'mgr' || sess.r === 'emp' ? await sendFile('sys/form101', 'טופס 101.pdf') : deny()
+    let out
+    if (req.method === 'POST' && path === 'docfile') { if (sess.r !== 'mgr' && sess.r !== 'emp') return deny(); out = await docUpload(sess, req, url) }
+    else if (req.method === 'POST' && path === 'form101') { if (sess.r !== 'mgr') return deny(); out = await tplUpload(req, url) }
+    else {
+      const r = ROUTES[path]
+      if (req.method !== 'POST' || !r) return json({ error: 'לא נמצא' }, 404)
+      if (!r.roles.includes(sess.r)) return deny()
+      out = (await r.fn(sess, await body())) || { ok: true }
+    }
     if (BGQ.length) { const q = BGQ.splice(0); await Promise.race([Promise.allSettled(q), new Promise(res => setTimeout(res, 4000))]) }
     return json(out)
   } catch (e) {
