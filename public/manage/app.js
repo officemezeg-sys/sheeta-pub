@@ -601,11 +601,14 @@ function supModal(id) {
     ${ex.length ? `<div class="sec"><h2 style="margin-bottom:8px">חשבוניות אחרונות ממורנינג</h2><div class="list">${ex.map(e => `<div class="li"><span class="grow">${dHe(e.date)} · ${esc(e.category)}</span>${money(e.exVat)}</div>`).join('')}</div></div>` : ''}`
   })
 }
+// Package types for a product. One that was saved earlier and is not on the list stays, so editing never changes it.
+const PACKS = ['חבית 20 ל׳', 'חבית 30 ל׳', 'בקבוק 330 מ״ל', 'בקבוק 500 מ״ל', 'פחית 330 מ״ל', 'פחית 440 מ״ל', 'פחית 500 מ״ל', 'ארגז 24 בקבוקים', 'אחר']
+const packOpts = cur => (cur && !PACKS.includes(cur) ? [cur, ...PACKS] : PACKS)
 function prodModal(id) {
   openM(() => {
     const p = id ? S.products[id] : null
     return `<h2>${p ? esc(prodName(p)) : 'מוצר חדש'}</h2><form class="stack-f" data-form="prod" data-id="${esc(id || '')}" style="margin-top:14px">
-    <div class="f2"><label>בירה<input name="beer" value="${esc(p ? p.beer : '')}" required></label><label>סגנון<input name="style" value="${esc(p ? p.style : '')}"></label><label>אריזה${sel('pack', ['חבית 20 ל׳', 'חבית 30 ל׳', 'בקבוק 330 מ״ל', 'פחית 330 מ״ל', 'פחית 500 מ״ל', 'ארגז 24 בקבוקים', 'אחר'], p ? p.pack : 'חבית 20 ל׳')}</label><label>קו${sel('line', ['שיטה', 'פרייבט לייבל'], p ? p.line : 'שיטה')}</label></div>
+    <div class="f2"><label>בירה<input name="beer" value="${esc(p ? p.beer : '')}" required></label><label>סגנון<input name="style" value="${esc(p ? p.style : '')}"></label><label>אריזה${sel('pack', packOpts(p && p.pack), p ? p.pack : 'חבית 20 ל׳')}</label><label>קו${sel('line', ['שיטה', 'פרייבט לייבל'], p ? p.line : 'שיטה')}</label></div>
     <div class="f2"><label>ליטרים ביחידה<input name="liters" type="number" step="0.01" value="${esc(p ? p.liters : 20)}"></label><label>מחיר ליחידה, בלי מע״מ<input name="price" type="number" step="0.01" value="${esc(p ? p.price : '')}"></label><label>רצפת מלאי (יחידות)<input name="floor" type="number" min="0" value="${esc(p ? p.floor || '' : '')}"></label><label>פעיל${sel('active', [['1', 'כן'], ['0', 'לא']], p && p.active === false ? '0' : '1')}</label></div>
     <div><button class="btn y">שמירה</button></div></form>`
   })
