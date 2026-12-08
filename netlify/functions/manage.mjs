@@ -4,6 +4,7 @@
 import { getStore } from '@netlify/blobs'
 import crypto from 'node:crypto'
 import { payByRole, useStore as usePubStore } from './api.mjs'
+import { detect, count as depositCount, cfgOf, dueItems, quarterlyXlsx, annualXlsx, qRange, MATS } from '../lib/deposit.mjs'
 
 const TZ = 'Asia/Jerusalem'
 const MORNING = 'https://api.greeninvoice.co.il/api/v1'
@@ -196,9 +197,11 @@ const BEER = /בירה|חבית|חביות|beer|keg/i, KEG = /חבית|חביו�
 function normDoc(d, kegL) {
   const lines = Array.isArray(d.income) ? d.income : []
   let kegLiters = 0, beerExVat = 0, packLiters = 0, barrelLiters = 0
-  const unknown = [], notes = []
-  for (const l of lines) {
+  const unknown = [], notes = [], packs = []
+  for (const [i, l] of lines.entries()) {
     const t = String(l.description || ''), p = Number(l.price), q = Number(l.quantity)
+    const dp = q > 0 ? detect(t) : null // cans and bottles, for the deposit report
+    if (dp) packs.push({ i, text: t.trim().slice(0, 120), qty: q, ...dp })
     if (NOT.test(t) || !(q > 0)) continue
     let got = false
     if (PACK.test(t)) {
@@ -221,7 +224,7 @@ function normDoc(d, kegL) {
     exVat: Number(d.amountExcludeVat ?? d.amountDueVat ?? 0), vat: Number(d.vat || 0), total: Number(d.amount || 0),
     opened: Number(d.amountOpened || 0), remarks: String(d.remarks || ''), description: String(d.description || ''),
     liters: r2(kegLiters + packLiters + barrelLiters), kegLiters: r2(kegLiters), packLiters: r2(packLiters), barrelLiters: r2(barrelLiters),
-    beerExVat: r2(beerExVat), beerUnknown: unknown.join(' · '), beerNote: [...new Set(notes)].join(', '),
+    beerExVat: r2(beerExVat), beerUnknown: unknown.join(' · '), beerNote: [...new Set(notes)].join(', '), packs,
   }
 }
 function normExpense(e) {
@@ -236,12 +239,11 @@ function normExpense(e) {
     deductibleVat: credit * Number(e.deductibleVat ?? e.vat ?? 0), total: credit * Number(e.businessAmount ?? e.amountLocal ?? e.amount ?? 0),
   }
 }
-async function finance(sess, url) {
-  if (!sess.finance) bad('אין לך הרשאה לכספים', 403)
-  const force = url.searchParams.get('force') === '1'
+const CACHE_V = 2 // 2: income documents keep their can and bottle lines (packs)
+async function morningCache(force) {
   const cache = await read('cache/morning')
   let m = cache
-  if (force || !cache || Date.now() - cache.at > 15 * 60e3) {
+  if (force || !cache || cache.v !== CACHE_V || Date.now() - cache.at > 15 * 60e3) {
     const st = (await read('settings')) || {}, kegL = +st.kegLiters || 20
     const today = todayIL(), endY = String(+today.slice(0, 4) + 1)
     await morningToken(false) // one token for both searches
@@ -250,12 +252,17 @@ async function finance(sess, url) {
       morningAll('/expenses/search', { fromDate: '2026-10-01', toDate: endY + '-12-01' }),
     ])
     m = {
-      at: Date.now(),
+      at: Date.now(), v: CACHE_V,
       income: docs.map(d => normDoc(d, kegL)),
       expenses: exps.filter(e => e.active !== false && Number(e.status) !== 100).map(normExpense),
     }
     await store().setJSON('cache/morning', m)
   }
+  return m
+}
+async function finance(sess, url) {
+  if (!sess.finance) bad('אין לך הרשאה לכספים', 403)
+  const m = await morningCache(url.searchParams.get('force') === '1')
   let payroll = [], payrollError = ''
   try {
     usePubStore(getStore({ name: 'sheeta-pub', consistency: 'strong' }))
@@ -406,8 +413,8 @@ async function calendar(sess, url) {
 
 /* ---------- business data ---------- */
 async function state(sess) {
-  const keys = ['users', 'customers', 'suppliers', 'products', 'orders', 'stock', 'settings', 'sys/morning', 'delivery', 'runs', 'kegs', 'sys/calendar']
-  const [users, customers, suppliers, products, orders, stock, settings, mcfg, delivery, runs, kegs, calc] = (await Promise.all(keys.map(read))).map(x => x || {})
+  const keys = ['users', 'customers', 'suppliers', 'products', 'orders', 'stock', 'settings', 'sys/morning', 'delivery', 'runs', 'kegs', 'sys/calendar', 'deposit']
+  const [users, customers, suppliers, products, orders, stock, settings, mcfg, delivery, runs, kegs, calc, dep] = (await Promise.all(keys.map(read))).map(x => x || {})
   return {
     me: sess, now: Date.now(), today: todayIL(),
     users: sess.role === 'owner' ? Object.entries(users).map(([id, u]) => pubUser(id, u)) : [],
@@ -416,6 +423,7 @@ async function state(sess) {
     runs, kegs: kegs.moves || [],
     morning: { configured: !!(mcfg.id && mcfg.secret), id: mcfg.id ? String(mcfg.id).slice(0, 6) + '…' : '' },
     calendar: { configured: !!(calc.url), name: calc.name || '' },
+    deposit: sess.finance ? { due: dueItems(dep, todayIL()), cfg: cfgOf(dep) } : null,
   }
 }
 const ORDER_ST = ['received', 'reserved', 'ready', 'scheduled', 'delivered', 'cancelled']
@@ -600,6 +608,67 @@ async function saveSettings(sess, b) {
   await mutate('settings', d => ({ ...d, listPrice: num(b.listPrice, 0, 1000) || 18, kegLiters: num(b.kegLiters, 1, 100) || 20, vatRate: num(b.vatRate, 0, 50) || 18 }))
 }
 
+/* ---------- the deposit law with Makor Yarok: cans and bottles per quarter, the ministry report, reminders ---------- */
+const finGuard = sess => { if (!sess.finance) bad('אין לך הרשאה לכספים', 403) }
+const qOk = q => /^\d{4}-Q[1-4]$/.test(String(q || '')), yOk = y => /^\d{4}$/.test(String(y || ''))
+async function depositData(force) {
+  const [orders, products, customers, dep, mcfg] = await Promise.all(['orders', 'products', 'customers', 'deposit', 'sys/morning'].map(read))
+  let docs = null, morningError = '', morningAt = 0
+  if (mcfg && mcfg.id && mcfg.secret) {
+    try { const m = await morningCache(force); docs = m.income; morningAt = m.at } catch (e) { morningError = (e && e.message) || 'מורנינג לא ענה' }
+  } else morningError = 'מורנינג עוד לא מחובר, אז נספרות רק ההזמנות באפליקציה'
+  return { ...depositCount({ orders: orders || {}, products: products || {}, customers: customers || {}, docs, dep: dep || {}, today: todayIL() }), morningError, morningAt }
+}
+async function deposit(sess, url) { finGuard(sess); return depositData(url.searchParams.get('force') === '1') }
+async function depositFile(sess, url) {
+  finGuard(sess)
+  const q = url.searchParams.get('q'), y = url.searchParams.get('y'), D = await depositData(false)
+  let bytes, name
+  if (qOk(q)) { const R = D.quarters.find(x => x.q === q); if (!R) bad('אין רבעון כזה', 404); bytes = quarterlyXlsx(R, D.cfg); name = `דוח פיקדון רבעוני ${q} - ${D.cfg.co.name.replace(/["']/g, '')}.xlsx` }
+  else if (yOk(y)) { const Y = D.years.find(x => x.y === y); if (!Y) bad('אין שנה כזו', 404); bytes = annualXlsx(y, D.quarters.filter(R => R.q.startsWith(y)), D.cfg); name = `דוח פיקדון שנתי ${y} - ${D.cfg.co.name.replace(/["']/g, '')}.xlsx` }
+  else bad('צריך רבעון או שנה')
+  return new Response(bytes, { headers: { 'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'content-disposition': `attachment; filename="deposit.xlsx"; filename*=UTF-8''${encodeURIComponent(name)}`, 'cache-control': 'no-store' } })
+}
+async function depSent(sess, b) {
+  finGuard(sess)
+  const at = b.undo ? '' : (dOK(b.date) ? b.date : todayIL())
+  if (at && at > todayIL()) bad('אי אפשר לסמן שליחה בתאריך עתידי')
+  if (qOk(b.q)) await mutate('deposit', d => { d.q = d.q || {}; d.q[b.q] = { ...(d.q[b.q] || {}), sent: at, sentBy: at ? sess.name : '' }; return d })
+  else if (yOk(b.y)) await mutate('deposit', d => { d.y = d.y || {}; d.y[b.y] = { ...(d.y[b.y] || {}), sent: at, sentBy: at ? sess.name : '' }; return d })
+  else bad('צריך רבעון או שנה')
+}
+async function depExtra(sess, b) {
+  finGuard(sess)
+  if (!qOk(b.q)) bad('צריך רבעון')
+  const mat = MATS[b.mat] ? b.mat : bad('צריך סוג חומר'), n = Math.round(num(b.n, -1e6, 1e6)); if (!n) bad('צריך כמות')
+  const [from, to] = qRange(b.q)
+  await mutate('deposit', d => { d.q = d.q || {}; const x = d.q[b.q] = d.q[b.q] || {}; (x.extra = x.extra || []).push({ id: 'x' + rid(), mat, big: !!b.big, n, note: clean(b.note, 80), by: sess.name, at: todayIL() }); return d })
+  return { from, to }
+}
+async function depExtraDel(sess, b) {
+  finGuard(sess)
+  if (!qOk(b.q)) bad('צריך רבעון')
+  const id = clean(b.id, 20)
+  await mutate('deposit', d => { const x = ((d.q || {})[b.q]) || {}; const n = (x.extra || []).filter(e => e.id !== id); if (n.length === (x.extra || []).length) return undefined; x.extra = n; return d })
+}
+// A line that was read as cans or bottles by mistake: leave it out of the count (and back in).
+async function depSkip(sess, b) {
+  finGuard(sess)
+  if (!qOk(b.q)) bad('צריך רבעון')
+  const key = clean(b.key, 80); if (!/^(ord|inv):[A-Za-z0-9_.:@+-]{1,70}$/.test(key)) bad('שורה לא תקינה')
+  await mutate('deposit', d => { d.q = d.q || {}; const x = d.q[b.q] = d.q[b.q] || {}; const s = new Set(x.skip || []); if (b.skip) s.add(key); else s.delete(key); x.skip = [...s].slice(-500); return d })
+}
+async function depCfg(sess, b) {
+  const co = b.co && typeof b.co === 'object' ? b.co : {}
+  const c = {
+    start: dOK(b.start) ? b.start : '2026-10-01', price: num(b.price, 0, 10) || 0.257, fee: num(b.fee, 0, 1e5), feeUnder: Math.round(num(b.feeUnder, 0, 1e7)),
+    deposit: num(b.deposit, 0, 10) || 0.3, crate: Math.round(num(b.crate, 2, 96)) || 24, dueDay: Math.round(num(b.dueDay, 1, 28)) || 5,
+    annualDue: /^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(String(b.annualDue || '')) ? b.annualDue : '01-10', email: clean(b.email, 120),
+    co: Object.fromEntries(['name', 'hp', 'addr', 'contact', 'mail', 'phone', 'signer'].map(k => [k, clean(co[k], 120)])),
+  }
+  await mutate('deposit', d => ({ ...d, cfg: c }))
+}
+
 const ROUTES = {
   sync: { owner: false, fn: syncMorning },
   customer: { fn: saveCustomer }, supplier: { fn: saveSupplier }, product: { fn: saveProduct },
@@ -610,6 +679,7 @@ const ROUTES = {
   liters: { fn: finOnly(setLiters) }, rate: { fn: finOnly(setRate) },
   settings: { owner: true, fn: saveSettings },
   calendar: { owner: true, fn: saveCalendar },
+  depsent: { fn: depSent }, depextra: { fn: depExtra }, depextradel: { fn: depExtraDel }, depskip: { fn: depSkip }, depcfg: { owner: true, fn: depCfg },
   user: { owner: true, fn: saveUser },
   password: { fn: myPassword },
 }
@@ -627,6 +697,8 @@ export default async (req, context) => {
     if (req.method === 'GET' && path === 'state') return json(await state(sess))
     if (req.method === 'GET' && path === 'finance') return json(await finance(sess, url))
     if (req.method === 'GET' && path === 'calendar') return json(await calendar(sess, url))
+    if (req.method === 'GET' && path === 'deposit') return json(await deposit(sess, url))
+    if (req.method === 'GET' && path === 'depositfile') return await depositFile(sess, url)
     const r = ROUTES[path]
     if (req.method !== 'POST' || !r) return json({ error: 'לא נמצא' }, 404)
     if (r.owner && sess.role !== 'owner') return json({ error: 'רק הבעלים יכול לעשות את זה' }, 403)

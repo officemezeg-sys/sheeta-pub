@@ -202,7 +202,7 @@ async function vapid() {
   const res = await store().setJSON('sys/vapid', n, { onlyIfNew: true })
   return res.modified ? n : await read('sys/vapid')
 }
-async function notify(payload) {
+export async function notify(payload) { // also used by the deposit reminder (deposit-reminder.mjs)
   const subs = (await read('push')) || {}, ids = Object.keys(subs)
   if (!ids.length) return { sent: 0, failed: 0 }
   const v = await vapid(), gone = []; let sent = 0, failed = 0

@@ -19,6 +19,7 @@ const kpi = (l, v, s, cls) => `<div class="kpi"><span>${l}</span><b class="${cls
 
 let TOK = ''; try { TOK = localStorage.getItem('sheeta.manage.tok') || '' } catch (e) {}
 let S = null, F = null, FERR = '', FBUSY = false, NEED = null, view = 'home', SEL = {}
+let DEP = null, DEPERR = '', DEPBUSY = false // the deposit tab (Makor Yarok), loaded when opened
 const ME = () => (S && S.me) || {}
 
 /* ---------- server ---------- */
@@ -39,7 +40,7 @@ async function call(path, body, okMsg, btn) {
   finally { if (btn && btn.isConnected) btn.removeAttribute('aria-busy') }
 }
 function setTok(t) { TOK = t || ''; try { if (TOK) localStorage.setItem('sheeta.manage.tok', TOK); else localStorage.removeItem('sheeta.manage.tok') } catch (e) {} }
-function logout() { setTok(''); S = null; F = null; CAL = null; closeAll(); boot() }
+function logout() { setTok(''); S = null; F = null; CAL = null; DEP = null; closeAll(); boot() }
 async function boot() {
   if (!TOK) { try { const st = await api('status'); NEED = st.setup ? 'login' : 'setup' } catch (e) { NEED = 'login' } draw(); return }
   NEED = null; await load()
@@ -49,6 +50,7 @@ async function load() {
   draw(); paintM()
   if (ME().finance && S.morning.configured && !F && !FBUSY && ['home', 'money', 'customers', 'suppliers', 'orders'].includes(view)) loadFin(false)
   if (S.calendar && S.calendar.configured && !CAL && !CALBUSY && !CALERR) loadCal(false)
+  if (view === 'deposit' && ME().finance && !DEPBUSY) loadDep(false, true)
 }
 async function loadFin(force) {
   if (FBUSY) return; FBUSY = true; FERR = ''; draw()
@@ -399,17 +401,76 @@ function calEvModal(id) {
   })
 }
 
+/* ---------- deposit (חוק הפיקדון) with Makor Yarok: cans and bottles per quarter, the ministry report ---------- */
+async function loadDep(force, quiet) {
+  if (DEPBUSY) return; DEPBUSY = true; DEPERR = ''; if (!quiet || !DEP) draw()
+  try { DEP = await api('deposit' + (force ? '?force=1' : '')); if (force) toast('עודכן') }
+  catch (e) { if (!e.quiet) DEPERR = e.msg || 'הנתונים לא נטענו' }
+  finally { DEPBUSY = false; draw(); paintM() }
+}
+async function dlFile(path, btn) {
+  if (btn) btn.setAttribute('aria-busy', 'true')
+  try {
+    const r = await fetch('/manage/api/' + path, { headers: { authorization: 'Bearer ' + TOK } })
+    if (!r.ok) { let j = {}; try { j = await r.json() } catch (e) {} throw { msg: j.error || 'שגיאה ' + r.status } }
+    const cd = r.headers.get('content-disposition') || '', m = cd.match(/filename\*=UTF-8''([^;]+)/), name = m ? decodeURIComponent(m[1]) : 'דוח פיקדון.xlsx'
+    const url = URL.createObjectURL(await r.blob()), a = document.createElement('a')
+    a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 4000)
+    toast('הקובץ ירד: ' + name)
+  } catch (e) { toast(e.msg || 'ההורדה נכשלה') }
+  finally { if (btn && btn.isConnected) btn.removeAttribute('aria-busy') }
+}
+const DMAT = { metal: 'פחיות (מתכת)', glass: 'בקבוקים (זכוכית)', plastic: 'פלסטיק' }
+const QL = q => ['ינואר–מרץ', 'אפריל–יוני', 'יולי–ספטמבר', 'אוקטובר–דצמבר'][+q.slice(-1) - 1] + ' ' + q.slice(0, 4)
+const dFull = s => s ? (+s.slice(8, 10)) + '.' + (+s.slice(5, 7)) + '.' + s.slice(0, 4) : '—'
+const depPill = (st, due, sent, end) => st === 'sent' ? `<span class="pill ok">נשלח ב־${dFull(sent)}</span>` : st === 'late' ? `<span class="pill bad">באיחור: היה צריך עד ${dFull(due)}</span>` : st === 'due' ? `<span class="pill warn">לשלוח עד ${dFull(due)}</span>` : `<span class="pill">עוד רץ, נגמר ב־${dFull(end)}</span>`
+const depQ = () => { if (!DEP) return null; const qs = DEP.quarters; let R = qs.find(x => x.q === SEL.dq); if (!R) R = qs.find(x => x.state === 'late' || x.state === 'due') || qs[qs.length - 1]; return R }
+function depMail(R) {
+  const c = DEP.cfg, vr = +(S.settings.vatRate || 18) / 100
+  const body = `שלום,\n\nמצורף הדוח הרבעוני לפי חוק הפיקדון של ${c.co.name} (ח.פ. ${c.co.hp}) לרבעון ${R.q} (${QL(R.q)}).\nסה״כ נמכרו ${nf0.format(R.n)} מכלי משקה: ${Object.keys(DMAT).filter(m => R.tot[m].s + R.tot[m].l).map(m => DMAT[m] + ' ' + nf0.format(R.tot[m].s + R.tot[m].l)).join(', ') || 'אין'}.\nלתשלום לפי ההסכם: ${nf2.format(R.pay.total)} ₪ + מע״מ (${nf2.format(R.pay.total * (1 + vr))} ₪ כולל מע״מ).\n\nתודה,\n${c.co.contact}\n${c.co.name}\n${c.co.phone}`
+  return 'mailto:' + encodeURIComponent(c.email || '') + '?subject=' + encodeURIComponent(`דוח פיקדון רבעוני ${R.q} - ${c.co.name}`) + '&body=' + encodeURIComponent(body)
+}
+function vDeposit() {
+  const hd = `<div class="hd"><h1>פיקדון</h1><span class="small mute">דיווח למקור ירוק לפי חוק הפיקדון</span><span class="sp"></span>${DEP ? `<select id="dqsel" style="width:auto">${DEP.quarters.slice().reverse().map(x => `<option value="${x.q}"${depQ() && x.q === depQ().q ? ' selected' : ''}>${QL(x.q)}</option>`).join('')}</select>` : ''}<button class="btn sm" data-act="depreload">רענון</button></div>`
+  if (!DEP) return hd + `<div class="note">${DEPERR ? esc(DEPERR) + ' <button class="btn sm" data-act="depreload">שוב</button>' : 'טוען…'}</div>`
+  const R = depQ(), c = DEP.cfg, vr = +(S.settings.vatRate || 18) / 100, own = ME().role === 'owner'
+  if (!R) return hd + `<div class="note">השירות של מקור ירוק מתחיל ב־${dFull(DEP.cfg.start)}. הרבעון הראשון יופיע כאן מאז.</div>`
+  const Y = DEP.years.find(y => y.y === R.q.slice(0, 4))
+  const by = m => R.tot[m].s + R.tot[m].l
+  const src = R.src.map(x => `<tr class="${x.skipped ? 'mute' : ''}"><td class="t">${dHe(x.date)}</td><td>${x.kind === 'order' ? `<button class="linkbtn" data-act="order" data-id="${esc(x.id)}" style="min-height:0">${esc(x.ref)}</button>` : esc(x.ref)}<div class="small mute">${esc(x.customer)}</div></td><td>${esc(x.text)}${x.big ? ' <span class="pill">1.5–5 ל׳</span>' : ''}</td><td>${esc(DMAT[x.mat])}</td><td class="n">${x.skipped ? '<s>' + int(x.n) + '</s>' : int(x.n)}</td><td><button class="linkbtn" data-act="depskip" data-id="${esc(x.key)}" data-s="${x.skipped ? '0' : '1'}" style="min-height:0">${x.skipped ? 'להחזיר' : 'לא לספור'}</button></td></tr>`).join('')
+  return hd + `${DEP.morningError ? `<div class="note"><span><b>מורנינג:</b> ${esc(DEP.morningError)}</span></div>` : ''}
+  <div class="card" style="margin-bottom:16px"><div class="hd" style="margin-bottom:6px"><h2>${QL(R.q)}</h2>${depPill(R.state, R.due, R.sent, R.to)}</div>
+   <div class="kpis" style="margin:10px 0">${kpi('פחיות', int(by('metal')), 'מתכת')}${kpi('בקבוקים', int(by('glass')), 'זכוכית')}${by('plastic') ? kpi('פלסטיק', int(by('plastic'))) : ''}${kpi('סה״כ מכלים', int(R.n), R.pending.length ? 'ועוד ' + nf0.format(R.pending.reduce((a, p) => a + p.n, 0)) + ' בהזמנות שלא נמסרו' : '')}${kpi('לתשלום למקור ירוק', money(R.pay.total * (1 + vr)), `כולל מע״מ · ${nf0.format(R.n)} × ${c.price} ₪${R.pay.fee ? ' + דמי טיפול ' + nf0.format(R.pay.fee) + ' ₪' : ''}`)}${kpi('פיקדון לגבות מהלקוחות', money(R.pay.deposit), nf0.format(R.n) + ' × ' + nf0.format(c.deposit * 100) + ' אג׳')}</div>
+   <div class="hd" style="margin:0"><button class="btn y" data-act="depdl" data-id="${R.q}">הורדת הדוח הרבעוני (אקסל)</button>${c.email ? `<a class="btn" href="${esc(depMail(R))}">מייל למקור ירוק</a>` : ''}${R.sent ? `<button class="btn" data-act="depunsent" data-id="${R.q}">ביטול הסימון "נשלח"</button>` : `<button class="btn g" data-act="depsent" data-id="${R.q}">סימנתי: נשלח למקור ירוק</button>`}</div>
+   <p class="small mute" style="margin:10px 0 0">${R.state === 'open' ? `הרבעון עוד רץ, והמספרים יגדלו עד ${dFull(R.to)}. את הדוח שולחים אחרי סוף הרבעון ועד ${dFull(R.due)}.` : `מורידים את הדוח (בתבנית של המשרד, עם הפרטים והכמויות), שולחים אותו במייל${c.email ? ' ל־' + esc(c.email) : ''} יחד עם התשלום, ומסמנים כאן שנשלח. עד שמסמנים, תגיע תזכורת לטלפון.`}</p></div>
+  <div class="sec"><h2>מה נספר ברבעון</h2><div class="card scroll">${R.src.length ? `<table class="t2"><thead><tr><th>תאריך</th><th>מאיפה</th><th>שורה</th><th>סוג</th><th class="n">מכלים</th><th></th></tr></thead><tbody>${src}</tbody></table>` : '<p class="mute" style="margin:0">עוד אין ברבעון הזה הזמנות שנמסרו או חשבוניות עם פחיות או בקבוקים.</p>'}</div>
+   <p class="small mute">נספרות הזמנות שנמסרו עם מוצר בפחית, בבקבוק או בארגז (או שורה שכתוב בה פחית או בקבוק), לפי תאריך המסירה, וחשבוניות מס במורנינג עם שורות כאלה. הזמנה שהחשבונית שלה כבר נספרת לא נספרת פעמיים. חביות לא נכנסות לחוק. שורה שנקראה בטעות: "לא לספור".</p></div>
+  ${R.pending.length ? `<div class="sec"><h2>עוד לא נמסרו</h2><div class="card"><div class="list">${R.pending.map(p => `<div class="li click" data-act="order" data-id="${esc(p.id)}"><span class="grow">הזמנה ${p.no} · ${esc(p.customer)}${p.due ? ' · אספקה ' + dHe(p.due) : ''}</span><b class="t">${nf0.format(p.n)}</b></div>`).join('')}</div></div><p class="small mute">ייספרו כשיסומנו "נמסרה".</p></div>` : ''}
+  <div class="sec"><h2>מכירות שלא עוברות בהזמנות או במורנינג</h2><form class="card f2" data-form="depextra" data-q="${R.q}" style="align-items:end"><label>מה${sel('mat', [['metal', 'פחיות'], ['glass', 'בקבוקים'], ['plastic', 'פלסטיק']], 'metal')}</label><label>גודל${sel('big', [['0', '100 מ״ל עד 1.5 ל׳'], ['1', '1.5 עד 5 ל׳']], '0')}</label><label>כמה מכלים<input name="n" type="number" step="1" inputmode="numeric" required></label><label>הערה<input name="note" maxlength="80" placeholder="למשל מכירות בפאב"></label><button class="btn">הוספה</button></form>
+   ${R.extra.length ? `<div class="card scroll" style="margin-top:10px"><table class="t2"><tbody>${R.extra.map(e => `<tr><td>${esc(DMAT[e.mat])}${e.big ? ' · 1.5–5 ל׳' : ''}</td><td class="n">${int(e.n)}</td><td>${esc(e.note || '')}</td><td class="small mute">${esc(e.by || '')}</td><td><button class="linkbtn" data-act="depextradel" data-id="${esc(e.id)}" data-q="${R.q}">מחיקה</button></td></tr>`).join('')}</tbody></table></div>` : ''}
+   <p class="small mute">למשל פחיות ובקבוקים שנמכרו בפאב, או מכירות מלפני 18.10.2026 שלא נרשמו במורנינג. אפשר גם מספר במינוס, לתיקון.</p></div>
+  ${Y ? `<div class="sec"><h2>הדוח השנתי ${Y.y}</h2><div class="card"><div class="hd" style="margin-bottom:6px">${depPill(Y.state, Y.due, Y.sent, Y.y + '-12-31')}<span class="small mute">${nf0.format(Y.n)} מכלים ${Y.quarters.length === 1 ? 'ברבעון אחד' : 'ב־' + Y.quarters.length + ' רבעונים'}</span></div>
+   <p style="margin:6px 0 12px">בסוף השנה: מורידים את הדוח השנתי, שולחים אותו לרואה החשבון יחד עם חוות הדעת (נספח ד׳) לחתימה, ואת שניהם שולחים למקור ירוק עד ${dFull(Y.due)}.</p>
+   <div class="hd" style="margin:0"><button class="btn${Y.state === 'open' ? '' : ' y'}" data-act="depdly" data-id="${Y.y}">הורדת הדוח השנתי (אקסל)</button>${Y.sent ? `<button class="btn" data-act="depunsenty" data-id="${Y.y}">ביטול הסימון "נשלח"</button>` : (Y.state !== 'open' ? `<button class="btn g" data-act="depsenty" data-id="${Y.y}">סימנתי: נשלח למקור ירוק</button>` : '')}</div></div></div>` : ''}
+  ${own ? `<div class="sec"><h2>הגדרות ההסכם</h2><form class="card stack-f" data-form="depcfg">
+   <div class="f2"><label>תחילת השירות<input name="start" type="date" value="${esc(c.start)}"></label><label>מחיר למכל, בלי מע״מ (₪)<input name="price" type="number" step="0.001" value="${esc(c.price)}"></label><label>דמי טיפול לרבעון (₪)<input name="fee" type="number" step="1" value="${esc(c.fee)}"></label><label>דמי הטיפול מתחת ל… מכלים<input name="feeUnder" type="number" step="1" value="${esc(c.feeUnder)}"></label></div>
+   <div class="f2"><label>הדוח הרבעוני עד היום ה… בחודש<input name="dueDay" type="number" min="1" max="28" value="${esc(c.dueDay)}"></label><label>הדוח השנתי עד (חודש-יום)<input name="annualDue" dir="ltr" value="${esc(c.annualDue)}" placeholder="01-10"></label><label>פיקדון למכל (₪)<input name="deposit" type="number" step="0.01" value="${esc(c.deposit)}"></label><label>בקבוקים בארגז<input name="crate" type="number" value="${esc(c.crate)}"></label></div>
+   <label>המייל של מקור ירוק לדיווחים<input name="email" type="email" dir="ltr" value="${esc(c.email)}"></label>
+   <fieldset><legend>הפרטים שנכנסים לראש הדוח</legend><div class="f2">${[['name', 'שם החברה'], ['hp', 'ח.פ.'], ['addr', 'כתובת'], ['contact', 'איש קשר'], ['mail', 'מייל'], ['phone', 'טלפון'], ['signer', 'מורשה החתימה']].map(([k, l]) => `<label>${l}<input name="co_${k}" value="${esc(c.co[k] || '')}"${['hp', 'mail', 'phone'].includes(k) ? ' dir="ltr"' : ''}></label>`).join('')}</div></fieldset>
+   <div><button class="btn">שמירה</button></div><p class="small mute" style="margin:0">לפי ההסכם: ${c.price} ₪ + מע״מ לכל מכל, ועוד ${nf0.format(c.fee)} ₪ לרבעון מתחת ל־${nf0.format(c.feeUnder)} מכלים. אם מקור ירוק יסכימו ל־90 יום לדוח השנתי, משנים כאן ל־03-31.</p></form></div>` : ''}`
+}
+
 /* ---------- drawing ---------- */
-const TABS = [['home', 'בית'], ['orders', 'הזמנות'], ['delivery', 'משלוחים'], ['calendar', 'יומן'], ['customers', 'לקוחות'], ['suppliers', 'ספקים'], ['stock', 'מוצרים ומלאי'], ['money', 'כספים'], ['settings', 'הגדרות']]
+const TABS = [['home', 'בית'], ['orders', 'הזמנות'], ['delivery', 'משלוחים'], ['calendar', 'יומן'], ['customers', 'לקוחות'], ['suppliers', 'ספקים'], ['stock', 'מוצרים ומלאי'], ['money', 'כספים'], ['deposit', 'פיקדון'], ['settings', 'הגדרות']]
 function draw() {
   const app = $('#app')
   if (NEED === 'login' || NEED === 'setup') { $('#nav').innerHTML = ''; $('#who').innerHTML = ''; app.innerHTML = `<div class="wrap">${NEED === 'setup' ? vSetup() : vLogin()}</div>`; return }
   if (!S) return
-  const tabs = TABS.filter(([k]) => k !== 'money' || ME().finance)
+  const tabs = TABS.filter(([k]) => (k !== 'money' && k !== 'deposit') || ME().finance)
   if (!tabs.some(([k]) => k === view)) view = 'home'
   $('#nav').innerHTML = tabs.map(([k, l]) => `<a href="#${k}"${k === view ? ' aria-current="page"' : ''}>${l}</a>`).join('')
   $('#who').innerHTML = `<span class="who-n">${esc(ME().name || '')}</span><button data-act="logout">יציאה</button>`
-  const V = { home: vHome, orders: vOrders, delivery: vDelivery, calendar: vCalendar, customers: vCustomers, suppliers: vSuppliers, stock: vStock, money: vMoney, settings: vSettings }[view]
+  const V = { home: vHome, orders: vOrders, delivery: vDelivery, calendar: vCalendar, customers: vCustomers, suppliers: vSuppliers, stock: vStock, money: vMoney, deposit: vDeposit, settings: vSettings }[view]
   app.innerHTML = `<div class="wrap">${V()}</div>`
 }
 function vLogin() { return `<div class="auth"><form class="card authcard stack-f" data-form="login"><h1>כניסה</h1><p class="mute" style="margin:0">ניהול מבשלת שיטה: הזמנות, לקוחות, מלאי וכספים.</p><label>מספר טלפון<input name="phone" type="tel" inputmode="tel" autocomplete="tel" dir="ltr" required></label><label>סיסמה<input name="password" type="password" autocomplete="current-password" dir="ltr" required></label><button class="btn y big">כניסה</button></form></div>` }
@@ -437,6 +498,7 @@ function vHome() {
   if (CAL) { const cm = calMissing().filter(x => x.e.date <= addDays(today, 7)); if (cm.length) al.push(`<div class="alert"><span class="pill warn">יומן</span><div class="grow">${cm.length === 1 ? 'משלוח אחד ביומן' : cm.length + ' משלוחים ביומן'} בשבוע הקרוב בלי הזמנה באפליקציה: ${esc(cm.slice(0, 3).map(x => x.e.title).join(', '))}. <a href="#delivery">למשלוחים</a></div></div>`) }
   if (RB.un.length) al.push(`<div class="alert"><span class="pill warn">שיבוץ</span><div class="grow">${RB.un.length === 1 ? 'הזמנה פתוחה אחת' : RB.un.length + ' הזמנות פתוחות'} בלי תאריך אספקה. <a href="#delivery">למשלוחים</a></div></div>`)
   for (const [c, v] of Object.entries(RB.L)) if (v.n > 0 && v.since && days(v.since, today) > hold) al.push(`<div class="alert"><span class="pill warn">חביות</span><div class="grow">${nf0.format(v.n)} חביות אצל <b>${esc(custName(c))}</b>, הוותיקה שם ${days(v.since, today)} ימים <button class="linkbtn" data-act="kegret" data-id="${esc(c)}">איסוף</button></div></div>`)
+  for (const it of (S.deposit && S.deposit.due) || []) al.push(`<div class="alert"><span class="pill ${it.late ? 'bad' : 'warn'}">פיקדון</span><div class="grow click" data-act="go" data-id="deposit">${esc(it.title)}: ${it.late ? 'באיחור, היה צריך לשלוח' : 'לשלוח'} ${it.kind === 'year' ? 'לרו״ח ולמקור ירוק' : 'למקור ירוק'} עד ${dFull(it.due)}</div></div>`)
   let money = ''
   if (ME().finance && FIN) {
     const m = finMonth(), r = FIN.monthly.find(x => x.month === m) || {}, arT = sum(FIN.ar.filter(d => d.billed), d => d.opened), old = FIN.ar.filter(d => d.billed && d.days > 45)
@@ -664,6 +726,14 @@ const A = {
   aradd: () => { readAreas(); AR.push({ id: '', name: '', days: [], note: '' }); paintM() },
   ardel: (i) => { readAreas(); AR.splice(+i, 1); if (!AR.length) AR.push({ id: '', name: '', days: [], note: '' }); paintM() },
   ldel: (i) => { readLines(); OL.splice(+i, 1); if (!OL.length) OL.push({ productId: '', qty: 1, price: 0 }); paintM() },
+  depreload: () => loadDep(true),
+  depdl: (q, b) => dlFile('depositfile?q=' + encodeURIComponent(q), b), depdly: (y, b) => dlFile('depositfile?y=' + encodeURIComponent(y), b),
+  depsent: async (q, b) => { if (await call('depsent', { q }, 'סומן: נשלח', b)) loadDep(false, true) },
+  depunsent: async (q, b) => { if (!armed(b)) return; if (await call('depsent', { q, undo: true }, 'הסימון בוטל', b)) loadDep(false, true) },
+  depsenty: async (y, b) => { if (await call('depsent', { y }, 'סומן: נשלח', b)) loadDep(false, true) },
+  depunsenty: async (y, b) => { if (!armed(b)) return; if (await call('depsent', { y, undo: true }, 'הסימון בוטל', b)) loadDep(false, true) },
+  depskip: async (k, b) => { const R = depQ(); if (R && await call('depskip', { q: R.q, key: k, skip: b.dataset.s === '1' }, b.dataset.s === '1' ? 'השורה לא תיספר' : 'השורה נספרת שוב', b)) loadDep(false, true) },
+  depextradel: async (id, b) => { if (await call('depextradel', { q: b.dataset.q, id }, 'נמחק', b)) loadDep(false, true) },
 }
 function armed(b) { if (b.dataset.armed) return true; b.dataset.armed = '1'; const t = b.textContent; b.textContent = 'בטוח? לחצו שוב'; setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = t } }, 3500); return false }
 document.addEventListener('click', e => {
@@ -675,6 +745,7 @@ document.addEventListener('click', e => {
 document.addEventListener('change', e => {
   const t = e.target
   if (t.id === 'msel') { SEL.m = t.value; draw(); return }
+  if (t.id === 'dqsel') { SEL.dq = t.value; draw(); return }
   if (t.closest('form[data-form=order]')) {
     if (t.name === 'lp') { readLines(); const l = OL[+t.dataset.i], p = S.products[t.value]; if (p && !l.price) l.price = p.price || 0; paintM() }
     else if (t.name === 'lq' || t.name === 'lr') { readLines(); paintM() }
@@ -706,6 +777,8 @@ const FORMS = {
   morning: async (fd, f, b) => { const j = await call('settings', { morningId: fd.get('morningId'), morningSecret: fd.get('morningSecret') }, 'מורנינג מחובר', b); if (j) { F = null; await loadFin(true) } },
   settings: async (fd, f, b) => { await call('settings', { listPrice: fd.get('listPrice'), kegLiters: fd.get('kegLiters'), vatRate: fd.get('vatRate') }, 'נשמר', b) },
   calendar: async (fd, f, b) => { const j = await call('calendar', { url: fd.get('url') }, '', b); if (j) { f.reset(); CAL = null; toast(`היומן מחובר: ${j.name || 'יומן'}, ${j.upcoming} אירועים בחודשיים הקרובים`); loadCal(true) } },
+  depextra: async (fd, f, b) => { const j = await call('depextra', { q: f.dataset.q, mat: fd.get('mat'), big: fd.get('big') === '1', n: fd.get('n'), note: fd.get('note') }, 'נוסף', b); if (j) loadDep(false, true) },
+  depcfg: async (fd, f, b) => { const j = await call('depcfg', { ...Object.fromEntries(['start', 'price', 'fee', 'feeUnder', 'dueDay', 'annualDue', 'deposit', 'crate', 'email'].map(k => [k, fd.get(k)])), co: Object.fromEntries(['name', 'hp', 'addr', 'contact', 'mail', 'phone', 'signer'].map(k => [k, fd.get('co_' + k)])) }, 'ההגדרות נשמרו', b); if (j) loadDep(false, true) },
   password: async (fd, f, b) => { try { b.setAttribute('aria-busy', 'true'); const j = await api('password', { old: fd.get('old'), password: fd.get('password') }); setTok(j.token); f.reset(); toast('הסיסמה הוחלפה') } catch (e) { toast(e.msg || 'לא הוחלפה') } finally { b.removeAttribute('aria-busy') } },
 }
 document.addEventListener('submit', e => {
@@ -714,7 +787,7 @@ document.addEventListener('submit', e => {
 })
 // the money page's derived numbers wait for data from Morning; refresh them when F changes
 const _loadFin = loadFin
-function onHash() { const h = location.hash.slice(1); view = TABS.some(([k]) => k === h) ? h : 'home'; draw(); if (S && ME().finance && S.morning.configured && !F && !FBUSY && view !== 'stock' && view !== 'settings') _loadFin(false) }
+function onHash() { const h = location.hash.slice(1); view = TABS.some(([k]) => k === h) ? h : 'home'; draw(); if (S && ME().finance && S.morning.configured && !F && !FBUSY && view !== 'stock' && view !== 'settings') _loadFin(false); if (S && ME().finance && view === 'deposit' && !DEPBUSY) loadDep(false, !!DEP) }
 window.addEventListener('hashchange', onHash)
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && M.length) closeM() })
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('/manage/sw.js', { scope: '/manage/' }).catch(() => {})

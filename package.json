@@ -5,6 +5,7 @@
   "type": "module",
   "dependencies": {
     "@netlify/blobs": "^11.1.12",
+    "fflate": "^0.8.2",
     "web-push": "^3.6.7"
   }
 }
