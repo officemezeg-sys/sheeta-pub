@@ -7,7 +7,26 @@ const BEFORE = 2 * 60e3, AFTER = 40 * 60e3
 const normName = s => String(s || '').toLowerCase().replace(/\s+/g, ' ').replace(/\.(pdf|png|jpe?g|heic|webp)$/i, '').trim()
 const normSubj = s => String(s || '').replace(/^\s*((fwd?|fw|הועבר|הועברה|re|השב)\s*:\s*)+/i, '').trim().toLowerCase()
 
-// mails: from scanMail (incoming ones and ones this mailbox sent to Morning). items: Morning drafts and expenses, each { key, created }.
+// The supplier's document number, as it appears in a subject or a file name: "חשבונית מס (372615)", "TM_0009113139_0730433596_…",
+// "SI26M01030737" (Morning keeps 2601030737), "RC269017060". Digits only, without leading zeros, at least 5 of them.
+const numKey = s => { const d = String(s || '').replace(/\D/g, '').replace(/^0+/, ''); return d.length >= 5 ? d : '' }
+function numsOf(m) {
+  const out = new Set()
+  for (const t of [m.subject, ...m.files.map(f => f.name)].join(' ').split(/[^A-Za-z0-9]+/)) {
+    if (!/\d/.test(t)) continue
+    const all = numKey(t); if (all) out.add(all)
+    for (const run of t.match(/\d+/g) || []) { const k = numKey(run); if (k) out.add(k) }
+  }
+  return out
+}
+// Words of a sender or a supplier name, to match a mail like "בזק" to the supplier "בזק החברה הישראלית לתקשורת".
+const GENERIC = new Set(['invoice', 'invoices', 'digital', 'noreply', 'reply', 'donotreply', 'info', 'office', 'mail', 'gmail', 'com', 'net', 'org', 'www', 'החברה', 'חברת', 'בעמ', 'מערכת', 'מנהל', 'שירות', 'לקוחות', 'ltd', 'billing', 'accounts', 'finance', 'fin1', 'priority', 'הישראלית', 'בע', 'מ'])
+const wordsOf = s => new Set(String(s || '').toLowerCase().replace(/["'״׳]/g, '').split(/[^a-z\u05d0-\u05ea]+/).filter(w => w.length >= 3 && !GENERIC.has(w)))
+const DAY = 86400e3
+
+// mails: from scanMail (incoming ones and ones this mailbox sent to Morning). items: Morning drafts and expenses, each { key, created, number, supplier, date }.
+// Three passes: the document number in the mail (strongest; a mail sent twice matches twice), then the time Morning opened a draft after the mail
+// was forwarded to it, then the sender's name against the supplier with a date close to the mail.
 // appFwd: { mailId: { at } } forwards the app itself sent. Returns which Morning items came from which mail.
 export function matchMail(mails, items, appFwd = {}) {
   const incoming = mails.filter(m => !m.toMorning).sort((a, b) => a.at - b.at)
@@ -23,8 +42,14 @@ export function matchMail(mails, items, appFwd = {}) {
     if (hit) { deliveries.push({ m: hit, t: f.at, fwd: f.id }); (hit.forwardedAt = hit.forwardedAt || []).push(f.at) }
   }
   deliveries.sort((a, b) => a.t - b.t)
-  const free = items.filter(i => i.created).slice().sort((a, b) => a.created - b.created)
   const used = new Set(), byMail = {}, byItem = {}
+  const add = (m, k) => { const l = (byMail[m.id] = byMail[m.id] || []); if (!l.includes(k)) l.push(k); byItem[k] = byItem[k] || m.id }
+  // 1. by document number
+  const byNum = {}
+  for (const it of items) { const k = numKey(it.number); if (k) (byNum[k] = byNum[k] || []).push(it.key) }
+  for (const m of incoming) for (const n of numsOf(m)) for (const k of byNum[n] || []) { add(m, k); used.add(k) }
+  // 2. by time
+  const free = items.filter(i => i.created).slice().sort((a, b) => a.created - b.created)
   for (const d of deliveries) {
     const cap = Math.max(1, d.m.files.length), have = (byMail[d.m.id] || []).length
     let room = cap - have
@@ -33,8 +58,22 @@ export function matchMail(mails, items, appFwd = {}) {
       if (room <= 0) break
       if (used.has(it.key) || it.created < d.t - BEFORE) continue
       if (it.created > d.t + AFTER) break
-      used.add(it.key); (byMail[d.m.id] = byMail[d.m.id] || []).push(it.key); byItem[it.key] = d.m.id; room--
+      used.add(it.key); add(d.m, it.key); room--
     }
+  }
+  // 3. by sender name and date (the supplier's document is dated up to 40 days before the mail, or 5 days after)
+  for (const m of incoming) {
+    if ((byMail[m.id] || []).length || !m.files.length) continue
+    const w = wordsOf(m.fromName + ' ' + String(m.from || '').replace(/@/g, ' '))
+    if (!w.size) continue
+    let best = null
+    for (const it of items) {
+      if (used.has(it.key) || !it.date || !it.supplier) continue
+      const t = Date.parse(it.date + 'T12:00:00Z'); if (!(t >= m.at - 40 * DAY && t <= m.at + 5 * DAY)) continue
+      if (![...wordsOf(it.supplier)].some(x => w.has(x))) continue
+      const gap = Math.abs(m.at - t); if (!best || gap < best.gap) best = { it, gap }
+    }
+    if (best) { used.add(best.it.key); add(m, best.it.key) }
   }
   return { byMail, byItem }
 }

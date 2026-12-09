@@ -719,7 +719,7 @@ async function books(sess, url) {
   let mails = []
   if (mc) {
     mailAt = mc.at
-    const items = [...drafts.map(d => ({ key: 'r:' + d.id, created: d.created })), ...m.expenses.map(e => ({ key: 'e:' + e.id, created: e.created }))]
+    const items = [...drafts.map(d => ({ key: 'r:' + d.id, created: d.created, number: d.number, supplier: d.supplier, date: d.date })), ...m.expenses.map(e => ({ key: 'e:' + e.id, created: e.created, number: e.number, supplier: e.supplier, date: e.date }))]
     const all = mc.mails.map(x => ({ ...x, files: x.files || [] }))
     const { byMail } = matchMail(all, items, A.fwd || {})
     mails = all.filter(x => !x.toMorning).map(x => ({

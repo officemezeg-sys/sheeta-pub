@@ -38,14 +38,24 @@ async function allMail(c) {
 }
 const close = async c => { try { await c.logout() } catch (e) { try { c.close() } catch (x) {} } }
 
+// A file name from MIME parameters, also in the RFC 2231 form (filename*=utf-8''...).
+function nameOf(p, key) {
+  if (!p) return ''
+  if (p[key]) return String(p[key])
+  const star = p[key + '*'] || Object.keys(p).filter(k => k.startsWith(key + '*')).sort().map(k => p[k]).join('')
+  if (!star) return ''
+  const m = /^([^']*)'[^']*'(.*)$/.exec(star)
+  try { return decodeURIComponent(m ? m[2] : star) } catch (e) { return m ? m[2] : star }
+}
 // Attachments that Morning would read: PDFs and pictures.
-function filesOf(node, out = []) {
+export function filesOf(node, out = []) {
   if (!node) return out
   if (Array.isArray(node.childNodes) && node.childNodes.length) { for (const ch of node.childNodes) filesOf(ch, out); return out }
-  const type = String(node.type || '').toLowerCase()
-  const name = (node.dispositionParameters && node.dispositionParameters.filename) || (node.parameters && node.parameters.name) || ''
-  if (!name && node.disposition !== 'attachment') return out
-  if (FILE.test(type) || EXT.test(name) || (type === 'application/octet-stream' && EXT.test(name))) out.push({ name: String(name || 'file'), type, size: Number(node.size) || 0, part: node.part || '1' })
+  const type = String(node.type || '').toLowerCase(), size = Number(node.size) || 0
+  if (/^(text|multipart|message)\//.test(type)) return out
+  const name = nameOf(node.dispositionParameters, 'filename') || nameOf(node.parameters, 'name')
+  if (!(FILE.test(type) || EXT.test(name)) || size < 100) return out // an empty "noname" part is not a file
+  out.push({ name: name || (type === 'application/pdf' ? 'file.pdf' : 'image.' + (type.split('/')[1] || 'jpg')), type, size, part: node.part || '1' })
   return out
 }
 
