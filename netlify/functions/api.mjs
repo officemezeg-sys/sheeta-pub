@@ -301,16 +301,44 @@ const DEFAULT_TPL = [
   { id: 'fri-bar', dow: 5, start: '11:30', end: '15:30', role: 'בר', need: 1 },
   { id: 'fri-kitchen', dow: 5, start: '11:30', end: '15:30', role: 'מטבח', need: 1 },
   { id: 'fri-lead', dow: 5, start: '11:30', end: '15:30', role: 'אחראי משמרת', need: 1 },
+  { id: 'wed-bar', dow: 3, start: '19:00', end: '00:00', role: 'בר', need: 1, from: '2027-01-01' },
+  { id: 'wed-kitchen', dow: 3, start: '19:00', end: '00:00', role: 'מטבח', need: 1, from: '2027-01-01' },
 ]
+// Rows added to the template after launch. A template the manager already saved gets each batch once
+// (cfg.tplv records which), so a row he later removes does not come back.
+const TPL_ADDS = [{ v: 2, ids: ['wed-bar', 'wed-kitchen'] }]
+const TPL_V = TPL_ADDS[TPL_ADDS.length - 1].v
 const tplOf = cfg => (cfg && Array.isArray(cfg.tpl) ? cfg.tpl : DEFAULT_TPL)
+// Returns the ids of rows that were just added, so roll fills their dates even inside the horizon it already covered.
+async function migrateTpl() {
+  const cfg = (await read('cfg')) || {}
+  if ((+cfg.tplv || 1) >= TPL_V) return []
+  let added = []
+  await mutate('cfg', d => {
+    d = d || {}
+    const v = +d.tplv || 1
+    if (v >= TPL_V) { added = []; return undefined }
+    const due = TPL_ADDS.filter(a => a.v > v).flatMap(a => a.ids)
+    if (Array.isArray(d.tpl)) {
+      const have = new Set(d.tpl.map(t => t.id))
+      const rows = DEFAULT_TPL.filter(t => due.includes(t.id) && !have.has(t.id))
+      d.tpl = [...d.tpl, ...rows.map(t => ({ ...t }))]
+      added = rows.map(t => t.id)
+    } else added = due
+    d.tplv = TPL_V
+    return d
+  })
+  return added
+}
 const todayIL = () => { const p = parts(Date.now()); return p.year + '-' + p.month + '-' + p.day }
 const dowOf = ds => { const [y, m, d] = ds.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d)).getUTCDay() }
 // Creates the template's shifts up to HORIZON days ahead. Normally runs once a day and only for new dates,
 // so a shift the manager deleted (a holiday, say) does not come back. force fills every missing one;
 // clean first removes future template shifts that nobody has taken, so a changed template replaces them.
 async function roll(force = false, clean = false) {
+  const added = await migrateTpl()
   const today = todayIL(), meta = (await read('sys/roll')) || {}
-  if (!force && meta.day === today) return
+  if (!force && !added.length && meta.day === today) return
   const tpl = tplOf(await read('cfg')), end = addDays(today, HORIZON), upto = meta.upto || ''
   const byMonth = {}
   for (let ds = today; ds <= end; ds = addDays(ds, 1)) (byMonth[ds.slice(0, 7)] = byMonth[ds.slice(0, 7)] || []).push(ds)
@@ -321,10 +349,12 @@ async function roll(force = false, clean = false) {
         if (s && s.tk && s.date > today && !(s.staff || []).length && !Object.keys(s.self || {}).length) { delete d[sid]; changed = true }
       }
       for (const ds of dates) {
-        if (!force && !clean && ds <= upto) continue
+        const done = !force && !clean && ds <= upto
         const w = dowOf(ds)
         for (const t of tpl) {
           if (t.dow !== w) continue
+          if (done && !added.includes(t.id)) continue
+          if (t.from && ds < t.from) continue
           if (Object.values(d).some(s => s && s.tk === t.id && s.date === ds)) continue
           d[ym + '.' + rid()] = { date: ds, start: t.start, end: t.end, role: t.role, need: t.need || 1, note: '', staff: [], self: {}, tk: t.id }
           changed = true
@@ -339,9 +369,10 @@ async function saveTpl(sess, b) {
   const list = (Array.isArray(b.tpl) ? b.tpl : []).slice(0, 40).map(t => ({
     id: clean(t.id, 20) || rid(), dow: Math.max(0, Math.min(6, Math.round(+t.dow))), start: tOK(t.start) ? t.start : '', end: tOK(t.end) ? t.end : '',
     role: clean(t.role, 40), need: Math.max(1, Math.min(30, Math.round(+t.need || 1))),
+    ...(dOK(t.from) ? { from: t.from } : {}),
   }))
   if (list.some(t => !t.start || !t.end || !t.role)) bad('בכל שורה צריך יום, שעות ותפקיד')
-  await mutate('cfg', d => ({ ...d, tpl: list }))
+  await mutate('cfg', d => ({ ...d, tpl: list, tplv: TPL_V }))
   await roll(true, true)
 }
 
