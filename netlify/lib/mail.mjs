@@ -152,6 +152,42 @@ export async function mailFiles(cfg, uid, parts) {
   } finally { await close(c) }
 }
 
+// What really left the mailbox since a date: every mail in Sent (Message-ID, recipients, subject, time),
+// and which of them bounced. Gmail files its "delivery failed" reply in the thread of the mail it bounces;
+// a bounce from another server that lands in a thread of its own is read, and matched by the Message-ID quoted in it.
+export const msgKey = s => String(s || '').trim().replace(/^<|>$/g, '').toLowerCase()
+const BOUNCE = '(from:mailer-daemon OR from:postmaster OR subject:"Delivery Status Notification" OR subject:undeliverable OR subject:"Mail delivery failed" OR subject:"Returned mail")'
+export async function sentReport(cfg, { since }) {
+  const c = await imapClient(cfg)
+  try {
+    const lock = await c.getMailboxLock(await allMail(c))
+    try {
+      const after = since.replace(/-/g, '/'), sent = [], bounced = new Set()
+      const su = (await c.search({ gmraw: `in:sent after:${after}` }, { uid: true })) || []
+      if (su.length) for await (const m of c.fetch(su, { uid: true, envelope: true, threadId: true, internalDate: true }, { uid: true })) {
+        const env = m.envelope || {}, id = msgKey(env.messageId)
+        if (id) sent.push({ id, thread: String(m.threadId || ''), at: new Date(m.internalDate || env.date || 0).getTime(), subject: String(env.subject || ''), to: [...(env.to || []), ...(env.cc || []), ...(env.bcc || [])].map(x => String(x.address || '').toLowerCase()) })
+      }
+      const byThread = new Map(sent.filter(x => x.thread).map(x => [x.thread, x.id])), odd = []
+      const bu = sent.length ? ((await c.search({ gmraw: `after:${after} ${BOUNCE}` }, { uid: true })) || []) : []
+      if (bu.length) for await (const m of c.fetch(bu, { uid: true, threadId: true }, { uid: true })) {
+        const id = byThread.get(String(m.threadId || ''))
+        if (id) bounced.add(id); else odd.push(m.uid)
+      }
+      for (const uid of odd.slice(0, 6)) {
+        try {
+          const d = await c.download(String(uid), undefined, { uid: true, maxBytes: 300000 })
+          if (!d || !d.content) continue
+          const chunks = []; for await (const ch of d.content) chunks.push(ch)
+          const txt = Buffer.concat(chunks).toString('latin1').toLowerCase()
+          for (const x of sent) if (txt.includes(x.id)) bounced.add(x.id)
+        } catch (e) { console.error('bounce read', uid, e && e.message) }
+      }
+      return { sent, bounced }
+    } finally { lock.release() }
+  } finally { await close(c) }
+}
+
 // Send mails through the mailbox; each one gets its own result. A copy stays in Sent.
 export async function sendMails(cfg, list) {
   const t = await smtpClient(cfg), out = []

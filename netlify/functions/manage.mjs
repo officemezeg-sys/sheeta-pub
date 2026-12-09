@@ -3,10 +3,10 @@
 // Users: the owner (Ben) and partners (Ido), each signs in with a phone number and a password.
 import { getStore } from '@netlify/blobs'
 import crypto from 'node:crypto'
-import { payByRole, useStore as usePubStore } from './api.mjs'
+import { payByRole, pubSales, notify, useStore as usePubStore } from './api.mjs'
 import { detect, count as depositCount, cfgOf, dueItems, quarterlyXlsx, annualXlsx, qRange, MATS } from '../lib/deposit.mjs'
 import { matchMail, ACCT_DOC, paidWithoutInvoice } from '../lib/books.mjs'
-import { scanMail, mailFiles, sendMails, testMail, mailError } from '../lib/mail.mjs'
+import { scanMail, mailFiles, sendMails, testMail, mailError, sentReport, msgKey } from '../lib/mail.mjs'
 
 const TZ = 'Asia/Jerusalem'
 const MORNING = 'https://api.greeninvoice.co.il/api/v1'
@@ -18,6 +18,10 @@ let _req = null
 const store = () => _store || _req || (_req = getStore({ name: 'sheeta-manage', consistency: 'strong' }))
 let _fetch = (...a) => fetch(...a)
 export function useFetch(fn) { _fetch = fn } // for local tests
+// The pub app's store (staff pay and till closings), read for the money and the accountant report.
+let _pub = null
+export function usePub(s) { _pub = s } // for local tests
+const pubStore = () => _pub || getStore({ name: 'sheeta-pub', consistency: 'strong' })
 
 class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status } }
 const bad = (msg, status = 400) => { throw new HttpError(status, msg) }
@@ -279,7 +283,7 @@ async function finance(sess, url) {
   const m = await morningCache(url.searchParams.get('force') === '1')
   let payroll = [], payrollError = ''
   try {
-    usePubStore(getStore({ name: 'sheeta-pub', consistency: 'strong' }))
+    usePubStore(pubStore())
     const out = await payByRole('מבשלה', '2026-10', null)
     payroll = out.rows
   } catch (e) { payrollError = 'השכר מאפליקציית הפאב לא נטען' ; console.error('payroll', e) }
@@ -692,7 +696,7 @@ const ACCT = 'acct'
 const emailOk = s => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(s || ''))
 const dIL = s => (s ? s.slice(8, 10) + '.' + s.slice(5, 7) + '.' + s.slice(0, 4) : '')
 const nis = new Intl.NumberFormat('he-IL', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-const acctCfgOf = a => { const c = (a && a.cfg) || {}; return { to: c.to || '', morning: c.morning || '', autoFrom: c.autoFrom || '' } }
+const acctCfgOf = a => { const c = (a && a.cfg) || {}; return { to: c.to || '', morning: c.morning || '', autoFrom: c.autoFrom || '', autoSend: c.autoSend !== false, autoFwd: c.autoFwd !== false } }
 async function mailCfg() { const g = await read('sys/gmail'); return g && g.user && g.pass ? g : null }
 const MAIL_TTL = 10 * 60e3
 async function mailScan(g, cfg, force) {
@@ -705,22 +709,22 @@ async function mailScan(g, cfg, force) {
   await store().setJSON('cache/mail', out)
   return out
 }
-async function books(sess, url) {
-  finGuard(sess)
-  const force = url.searchParams.get('force') === '1'
-  const [acct, g, mcfg] = await Promise.all([read(ACCT), mailCfg(), read('sys/morning')])
+// Everything the report and the hourly check read: Morning (documents, expenses, drafts),
+// the mailbox matched to Morning, and the pub's till closings.
+async function gather(force) {
+  const [acct, g, mcfg, auto] = await Promise.all([read(ACCT), mailCfg(), read('sys/morning'), read(AUTO)])
   if (!mcfg || !mcfg.id) bad('מורנינג עוד לא מחובר. מזינים מפתח API בהגדרות', 412)
   const A = acct || {}, cfg = acctCfgOf(A)
-  let draftsError = '', mailError_ = '', mailAt = 0
+  let draftsError = '', mailErr = '', pub = null, pubError = ''
   await morningToken(false)
   const [m, drafts, mc] = await Promise.all([
     morningCache(force),
     morningAll('/expenses/drafts/search', {}).then(x => x.filter(d => d && d.active !== false && Number(d.status) !== 100).map(normDraft)).catch(e => { draftsError = (e && e.message) || 'הטיוטות לא נטענו'; return [] }),
-    g ? mailScan(g, cfg, force).catch(e => { console.error('mail scan', e); mailError_ = mailError(e); return null }) : Promise.resolve(null),
+    g ? mailScan(g, cfg, force).catch(e => { console.error('mail scan', e); mailErr = mailError(e); return null }) : Promise.resolve(null),
+    (async () => { try { usePubStore(pubStore()); pub = await pubSales(START, todayIL()) } catch (e) { console.error('pub sales', e); pubError = 'מכירות הפאב לא נטענו מאפליקציית הפאב' } })(),
   ])
   let mails = []
   if (mc) {
-    mailAt = mc.at
     const items = [...drafts.map(d => ({ key: 'r:' + d.id, created: d.created, number: d.number, supplier: d.supplier, date: d.date })), ...m.expenses.map(e => ({ key: 'e:' + e.id, created: e.created, number: e.number, supplier: e.supplier, date: e.date }))]
     const all = mc.mails.map(x => ({ ...x, files: x.files || [] }))
     const { byMail } = matchMail(all, items, A.fwd || {})
@@ -730,11 +734,18 @@ async function books(sess, url) {
       skip: (A.skip || {})[x.id] || null, appFwd: (A.fwd || {})[x.id] || null,
     })).sort((a, b) => b.at - a.at)
   }
+  return { A, cfg, g, m, drafts, draftsError, mc, mails, mailErr, pub, pubError, auto: auto || {} }
+}
+const dealsOf = income => paidWithoutInvoice(income).map(x => ({ id: x.deal.id, number: x.deal.number, client: x.deal.client, date: x.deal.date, total: x.deal.total, receipts: x.receipts.map(r => ({ id: r.id, number: r.number, date: r.date, total: r.total })) }))
+async function books(sess, url) {
+  finGuard(sess)
+  const D = await gather(url.searchParams.get('force') === '1'), au = D.auto
   return {
-    at: m.at, today: todayIL(), start: START, cfg,
-    gmail: { configured: !!g, user: g ? g.user : '', error: mailError_, at: mailAt },
-    docs: m.income, expenses: m.expenses, drafts, draftsError, mails,
-    sent: A.sent || {}, items: A.items || {}, deals: paidWithoutInvoice(m.income).map(x => ({ id: x.deal.id, number: x.deal.number, client: x.deal.client, date: x.deal.date, total: x.deal.total, receipts: x.receipts.map(r => ({ id: r.id, number: r.number, date: r.date, total: r.total })) })),
+    at: D.m.at, today: todayIL(), start: START, cfg: D.cfg,
+    gmail: { configured: !!D.g, user: D.g ? D.g.user : '', error: D.mailErr, at: D.mc ? D.mc.at : 0 },
+    docs: D.m.income, expenses: D.m.expenses, drafts: D.drafts, draftsError: D.draftsError, mails: D.mails,
+    sent: D.A.sent || {}, items: D.A.items || {}, deals: dealsOf(D.m.income), pub: D.pub, pubError: D.pubError,
+    auto: { on: !!au.since, since: au.since || 0, base: au.base || {}, run: au.run || null, push: au.push || null, log: (au.log || []).slice(-80).reverse() },
   }
 }
 // A Morning file (document PDF or expense file) as bytes. Morning answers with the file itself, or with a page when the link expired.
@@ -753,6 +764,10 @@ async function acctSend(sess, b) {
   finGuard(sess)
   const keys = [...new Set((Array.isArray(b.keys) ? b.keys : []).map(k => clean(k, 70)).filter(keyOk))].slice(0, 3)
   if (!keys.length) bad('אין מה לשלוח')
+  return sendDocs(keys, sess.name)
+}
+// Each document as its own mail, with its file from Morning attached. by: who sent it (a user, or the hourly check).
+async function sendDocs(keys, by) {
   const [acct, g] = await Promise.all([read(ACCT), mailCfg()])
   const cfg = acctCfgOf(acct)
   if (!g) bad('תיבת המייל עוד לא מחוברת. מחברים אותה בהגדרות', 412)
@@ -777,12 +792,12 @@ async function acctSend(sess, b) {
       ? [`מסמך הכנסה: ${it.typeName} ${it.number}`, `לקוח: ${it.client}`, `תאריך: ${dIL(it.date)}`, `סכום: ${nis.format(Math.abs(+it.total))} ₪ (מתוכו מע״מ ${nis.format(Math.abs(+it.vat))} ₪)`]
       : [`מסמך הוצאה מספק: ${it.supplier}`, it.number ? `מספר מסמך: ${it.number}` : '', `תאריך: ${dIL(it.date)} · תקופת דיווח: ${it.reportMonth || it.month}`, `סוג: ${it.category}`, `סכום: ${nis.format(Math.abs(+it.total))} ₪ (מתוכו מע״מ ${nis.format(Math.abs(+it.vat))} ₪)`]
     mails.push({ to: cfg.to, subject: `${name} · ${dIL(it.date)}`, text: lines.filter(Boolean).join('\n') + '\n\nנשלח מאפליקציית הניהול של שיטה ומזג (בלנד קראפט).', attachments: [{ filename: `${name}.${file.ext}`.replace(/[\\/:*?"<>|]/g, ' '), content: file.buf, contentType: file.type }] })
-    meta.push({ k, i: mails.length - 1 })
+    meta.push({ k, i: mails.length - 1, subj: mails[mails.length - 1].subject })
   }
   const res = mails.length ? await sendMails(g, mails) : []
   const sent = [], failed = []
-  for (const x of meta) { if (x.i == null) failed.push({ k: x.k, why: x.why }); else if (res[x.i] && res[x.i].ok) sent.push({ k: x.k, id: res[x.i].id }); else failed.push({ k: x.k, why: (res[x.i] && res[x.i].why) || 'לא נשלח' }) }
-  if (sent.length) await mutate(ACCT, d => { d.sent = d.sent || {}; for (const s of sent) d.sent[s.k] = { at: Date.now(), by: sess.name, how: 'app', to: cfg.to, msg: clean(s.id, 200) }; return d })
+  for (const x of meta) { if (x.i == null) failed.push({ k: x.k, why: x.why }); else if (res[x.i] && res[x.i].ok) sent.push({ k: x.k, id: res[x.i].id, subj: x.subj }); else failed.push({ k: x.k, why: (res[x.i] && res[x.i].why) || 'לא נשלח' }) }
+  if (sent.length) await mutate(ACCT, d => { d.sent = d.sent || {}; for (const s of sent) d.sent[s.k] = { at: Date.now(), by, how: 'app', to: cfg.to, msg: clean(s.id, 200), subj: clean(s.subj, 200) }; return d })
   return { sent: sent.map(s => s.k), failed }
 }
 async function acctMark(sess, b) {
@@ -794,6 +809,9 @@ const mailIdOk = id => /^[A-Za-z0-9_-]{1,40}$/.test(String(id || ''))
 async function mailFwd(sess, b) {
   finGuard(sess)
   const id = clean(b.id, 40); if (!mailIdOk(id)) bad('מייל לא תקין')
+  return fwdMail(id, sess.name)
+}
+async function fwdMail(id, by, auto) {
   const [acct, g, c] = await Promise.all([read(ACCT), mailCfg(), read('cache/mail')])
   const cfg = acctCfgOf(acct)
   if (!g) bad('תיבת המייל עוד לא מחוברת', 412)
@@ -806,7 +824,7 @@ async function mailFwd(sess, b) {
   if (!files.length) bad('הקבצים לא ירדו מהמייל')
   const [r] = await sendMails(g, [{ to: cfg.morning, subject: 'Fwd: ' + (mm.subject || 'חשבונית'), text: `הועבר מאפליקציית הניהול.\nמאת: ${mm.fromName ? mm.fromName + ' ' : ''}<${mm.from}>\nהתקבל: ${new Date(mm.at).toLocaleString('he-IL', { timeZone: TZ })}`, attachments: files }])
   if (!r || !r.ok) bad((r && r.why) || 'לא נשלח', 502)
-  await mutate(ACCT, d => { d.fwd = d.fwd || {}; d.fwd[id] = { at: Date.now(), by: sess.name }; return d })
+  await mutate(ACCT, d => { d.fwd = d.fwd || {}; d.fwd[id] = { at: Date.now(), by, msg: clean(r.id, 200), ...(auto ? { auto: true } : {}) }; return d })
   return { files: files.length }
 }
 const SKIP_WHY = { not: 'לא חשבונית', dup: 'כפילות, או נמחק במכוון', manual: 'הוזן במורנינג ידנית', other: 'אחר' }
@@ -828,7 +846,7 @@ async function acctCfg(sess, b) {
   if (to && !emailOk(to)) bad('כתובת המייל של רואה החשבון לא תקינה')
   if (morning && !emailOk(morning)) bad('כתובת ההוצאות של מורנינג לא תקינה')
   if (autoFrom && !dOK(autoFrom)) bad('תאריך לא תקין')
-  await mutate(ACCT, d => ({ ...d, cfg: { to, morning, autoFrom } }))
+  await mutate(ACCT, d => { const was = acctCfgOf(d); return { ...d, cfg: { to, morning, autoFrom, autoSend: b.autoSend === undefined ? was.autoSend : !!b.autoSend, autoFwd: b.autoFwd === undefined ? was.autoFwd : !!b.autoFwd } } })
   await store().delete('cache/mail').catch(() => {})
 }
 async function saveGmail(sess, b) {
@@ -840,6 +858,156 @@ async function saveGmail(sess, b) {
   await store().setJSON('sys/gmail', { user, pass, at: Date.now() })
   await store().delete('cache/mail').catch(() => {})
   return { ok: true, user }
+}
+
+/* ---------- the hourly check: nothing waits for Ben to open the report ---------- */
+// books-check.mjs runs this every hour. It reads Morning, the mailbox and the till as the report does, and then:
+// sends to the accountant each document that appeared after the check first ran (older ones stay with Ben, as he asked
+// on 9.12.2026), confirms that each mail the app sent is in Sent and did not bounce, forwards to Morning an invoice mail
+// that did not reach it, and pushes a notification to Ben's phone for every new thing. Nights are quiet: what comes up
+// between 23:00 and 07:00 is pushed in the morning. Its log shows in the report.
+const AUTO = 'acct/auto'
+const BY_AUTO = 'בדיקה אוטומטית'
+const WAIT_SEND = 20 * 60e3     // a new document goes 20 minutes after Morning made it, in case it is fixed or deleted
+const WAIT_FWD = 90 * 60e3      // an invoice mail gets 90 minutes to reach Morning through the Gmail filter
+const VER_MISSING = 2 * 3600e3  // a sent mail with no copy in Sent after 2 hours is a problem
+const VER_DAYS = 3              // bounces are watched for 3 days
+const hourIL = ms => +new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', hourCycle: 'h23' }).format(new Date(ms))
+const dayIL = ms => fmt.format(new Date(ms))
+const nis0 = new Intl.NumberFormat('he-IL', { maximumFractionDigits: 0 })
+const ilsT = v => nis0.format(Math.abs(+v || 0)) + ' ₪'
+const docT = d => `${d.typeName} ${d.number}, ${d.client}, ${ilsT(d.total)}`
+const expT = e => `${e.supplier || 'בלי ספק'}${e.number ? ' ' + e.number : ''}, ${ilsT(e.total)}`
+const mailT = x => `${x.fromName || x.from}: "${String(x.subject || '').slice(0, 60)}"`
+const PUSH_T = { start: 'הבדיקה האוטומטית פועלת', new: 'הוצאה חדשה מחכה לאישור במורנינג', sent: 'נשלח לרו״ח ואומת', fail: 'בעיה בדרך לרו״ח', fwd: 'הועבר אוטומטית למורנינג', mail: 'מייל שצריך לבדוק', deal: 'חסרה חשבונית מס', till: 'סגירת קופה חסרה', err: 'תקלה בבדיקה האוטומטית', day: 'סיכום יום, דוח לרו״ח' }
+const quiet = h => h >= 23 || h < 7
+// What is still open, in words, for the evening summary (the report counts the same things).
+function openOf(D, au, now) {
+  const { A, m, drafts, mails, pub } = D, base = au.base || {}, sent = A.sent || {}, o = []
+  const n = (k, one, many) => { if (k) o.push(k === 1 ? one : k + ' ' + many) }
+  n(drafts.length, 'טיוטה אחת לאישור במורנינג', 'טיוטות לאישור במורנינג')
+  n(mails.filter(x => x.invoice && !x.items.length && !x.skip && !(x.appFwd && now - x.appFwd.at < 2 * 3600e3)).length, 'מייל עם חשבונית שלא הגיע למורנינג', 'מיילים עם חשבונית שלא הגיעו למורנינג')
+  n(dealsOf(m.income).length, 'חשבונית מס אחת שלא הופקה', 'חשבוניות מס שלא הופקו')
+  n(Object.values(sent).filter(s => s && s.ver && s.ver.st !== 'ok').length, 'מייל אחד לרו״ח שלא נמסר', 'מיילים לרו״ח שלא נמסרו')
+  n(m.expenses.filter(e => !e.file && !sent['e:' + e.id] && !base['e:' + e.id]).length, 'הוצאה אחת בלי קובץ', 'הוצאות בלי קובץ')
+  n(((pub && pub.missing) || []).length, 'יום אחד בלי סגירת קופה', 'ימים בלי סגירת קופה')
+  n(Object.keys(A.items || {}).length, 'דבר אחד שנרשם כחסר', 'דברים שנרשמו כחסרים')
+  return o
+}
+export async function check({ now = Date.now(), push = notify } = {}) {
+  _req = null; usePubStore(pubStore()) // a scheduled run gets its own Blobs token each time
+  const t0 = Date.now(), left = () => 22000 - (Date.now() - t0), today = dayIL(now)
+  const au = (await read(AUTO)) || {}, seen = au.seen || {}, ev = [], out = { sent: 0, fwd: 0, ver: 0 }, errTxt = []
+  const first = !au.since
+  // one event per key, ever. On the first run, what is already there is only marked, not pushed.
+  const add = (kind, text, key) => {
+    if (key) { if (seen[key]) return false; seen[key] = now }
+    if (!first || kind === 'start' || kind === 'err') ev.push({ at: now, kind, text: String(text).slice(0, 240), p: 0 })
+    return true
+  }
+  // a connection that failed twice in a row is pushed (once a day); a single miss is usually Gmail or Morning being slow
+  const errs = {}, flaky = (cat, text) => { errs[cat] = 1; errTxt.push(text); if ((au.errs || {})[cat]) add('err', text, 'err:' + cat + ':' + today) }
+  let D = null
+  try { D = await gather(true) } catch (e) { console.error('check gather', e); flaky('morning', e instanceof HttpError ? e.message : 'מורנינג לא ענה (' + String((e && e.message) || e).slice(0, 100) + ')') }
+  if (D) {
+    const { A, cfg, m, drafts, mails, pub, g } = D
+    if (first) {
+      au.since = now; au.base = {}
+      for (const d of m.income) au.base['d:' + d.id] = 1
+      for (const e of m.expenses) au.base['e:' + e.id] = 1
+      add('start', 'מעכשיו, כל שעה: כל מסמך חדש במורנינג נשלח לרו״ח ונבדק שהמייל יצא ולא חזר, חשבונית שהגיעה במייל ולא הגיעה למורנינג מועברת אליו, וכל דבר חדש מגיע כהתראה. מסמכים שכבר היו לפני היום לא נשלחים לבד.')
+    }
+    const base = au.base || {}, sentRec = A.sent || {}, fwdRec = A.fwd || {}, tries = au.tries || {}
+    const byKey = {}; for (const d of m.income) byKey['d:' + d.id] = docT(d); for (const e of m.expenses) byKey['e:' + e.id] = 'הוצאה ' + expT(e)
+    const nameK = k => byKey[k] || k
+    if (D.mailErr) flaky('mail', 'תיבת המייל לא נבדקה: ' + D.mailErr)
+    if (D.draftsError) flaky('drafts', 'הטיוטות במורנינג לא נטענו: ' + D.draftsError)
+    if (D.pubError) flaky('pub', D.pubError)
+
+    // new in Morning and in the pub: what only Ben can close
+    for (const d of drafts) add('new', expT(d) + (d.empty ? ' (מורנינג לא זיהה את הפרטים)' : d.defaults ? ' (לבדוק ספק וסיווג)' : ''), 'r:' + d.id)
+    for (const x of dealsOf(m.income)) add('deal', `${x.client} שילם על חשבון עסקה ${x.number} (${ilsT(x.total)}), ועוד לא הופקה חשבונית מס`, 'deal:' + x.id)
+    for (const ds of (pub && pub.missing) || []) add('till', 'הקופה של ' + dIL(ds) + ' לא נסגרה באפליקציית הפאב', 'till:' + ds)
+
+    // new documents to the accountant: income documents Morning does not send itself, and every new expense
+    const cover = d => !!cfg.autoFrom && dayIL(d.created || now) >= cfg.autoFrom
+    const cands = [...m.income.filter(d => ACCT_DOC.has(+d.type) && !cover(d)).map(d => ['d:' + d.id, d]), ...m.expenses.map(e => ['e:' + e.id, e])].filter(([k]) => !base[k] && !sentRec[k])
+    for (const [k, d] of cands) if (k[0] === 'e' && !d.file) add('fail', 'הוצאה בלי קובץ במורנינג, אי אפשר לשלוח אותה: ' + expT(d), 'nofile:' + k)
+    const ready = cands.filter(([k, d]) => (k[0] === 'd' || d.file) && now - (d.created || now) >= WAIT_SEND && (tries[k] || 0) < 3)
+    if (ready.length && cfg.autoSend) {
+      if (!g) add('err', 'יש מסמכים חדשים לרו״ח, אבל תיבת המייל לא מחוברת', 'err:nomail:' + today)
+      else if (!emailOk(cfg.to)) add('err', 'יש מסמכים חדשים לרו״ח, אבל חסרה כתובת המייל שלו בהגדרות', 'err:noto:' + today)
+      else for (let i = 0; i < ready.length && i < 6 && left() > 9000; i += 3) {
+        const keys = ready.slice(i, i + 3).map(x => x[0])
+        let r
+        try { r = await sendDocs(keys, BY_AUTO) } catch (e) { console.error('auto send', e); r = { sent: [], failed: keys.map(k => ({ k, why: (e && e.message) || 'תקלה' })) } }
+        out.sent += r.sent.length
+        for (const f of r.failed) { tries[f.k] = (tries[f.k] || 0) + 1; if (tries[f.k] >= 3) add('fail', `לא נשלח לרו״ח אחרי 3 ניסיונות: ${nameK(f.k)} (${f.why})`, 'sendfail:' + f.k) }
+      }
+    }
+
+    // every mail the app sent in the last days: a copy in Sent, and no bounce
+    if (g && left() > 5000) {
+      const fresh = ((await read(ACCT)) || {}).sent || {}
+      const todo = Object.entries(fresh).filter(([, s]) => s && s.how === 'app' && s.msg && now - s.at < VER_DAYS * 864e5 && (!s.ver || s.ver.st === 'ok'))
+      if (todo.length) {
+        let rep = null
+        try { rep = await sentReport(g, { since: dayIL(Math.min(...todo.map(([, s]) => s.at)) - 864e5) }) } catch (e) { console.error('sent report', e); flaky('ver', 'האימות מול Gmail לא הצליח: ' + mailError(e)) }
+        if (rep) {
+          const byId = new Map(rep.sent.map(x => [x.id, x])), upd = {}
+          for (const [k, s] of todo) {
+            // by Message-ID; if Gmail gave the mail its own, by recipient, subject and time
+            const x = byId.get(msgKey(s.msg)) || rep.sent.find(y => y.to.includes(String(s.to || '').toLowerCase()) && (!s.subj || y.subject === s.subj) && Math.abs(y.at - s.at) < 15 * 60e3)
+            const st = s.ver && s.ver.st
+            if (x && rep.bounced.has(x.id)) { upd[k] = { st: 'bounce', at: now }; add('fail', 'המייל לרו״ח חזר ולא נמסר: ' + nameK(k), 'bounce:' + k + ':' + s.at) }
+            else if (x && st !== 'ok') { upd[k] = { st: 'ok', at: now }; add('sent', nameK(k)) }
+            else if (!x && !st && now - s.at > VER_MISSING) { upd[k] = { st: 'missing', at: now }; add('fail', 'המייל לרו״ח לא נמצא בדואר היוצא: ' + nameK(k), 'missing:' + k + ':' + s.at) }
+          }
+          out.ver = Object.keys(upd).length
+          if (out.ver) await mutate(ACCT, d => { for (const [k, v] of Object.entries(upd)) if (d.sent && d.sent[k] && d.sent[k].msg === fresh[k].msg) d.sent[k].ver = v; return d })
+        }
+      }
+    }
+
+    // invoice mails since the check began that did not reach Morning
+    for (const x of mails.filter(x => x.at >= au.since && x.invoice && !x.items.length && !x.skip && now - x.at >= WAIT_FWD)) {
+      const hand = Math.max(0, ...(x.forwardedAt || []))
+      if (fwdRec[x.id] || hand) { if (now - Math.max(hand, fwdRec[x.id] ? fwdRec[x.id].at : 0) > 2 * 3600e3) add('mail', 'הועבר למורנינג ועדיין אין שם טיוטה: ' + mailT(x), 'fwdnone:' + x.id); continue }
+      if (!(cfg.autoFwd && g && emailOk(cfg.morning) && x.files.length) || (tries['f:' + x.id] || 0) >= 3) { add('mail', (x.files.length ? 'חשבונית במייל לא הגיעה למורנינג: ' : 'מייל שנראה כמו חשבונית, בלי קובץ שאפשר להעביר: ') + mailT(x), 'mmiss:' + x.id); continue }
+      if (out.fwd >= 2 || left() < 7000) continue
+      try { const r = await fwdMail(x.id, BY_AUTO, true); out.fwd++; add('fwd', `${mailT(x)} (${r.files === 1 ? 'קובץ אחד' : r.files + ' קבצים'})`, 'fwd:' + x.id) }
+      catch (e) { tries['f:' + x.id] = (tries['f:' + x.id] || 0) + 1; if (tries['f:' + x.id] >= 3) add('fail', 'לא הצלחתי להעביר למורנינג: ' + mailT(x) + ' (' + ((e && e.message) || 'תקלה') + ')', 'fwdfail:' + x.id) }
+    }
+    au.tries = tries
+
+    // the evening summary, every day from 20:00
+    if (!first && hourIL(now) >= 20 && au.day !== today) {
+      au.day = today
+      const todays = [...(au.log || []), ...ev].filter(e => dayIL(e.at) === today), cnt = k => todays.filter(e => e.kind === k).length
+      const many = (k, one, n) => (k === 1 ? one : k + ' ' + n)
+      const did = [cnt('sent') ? many(cnt('sent'), 'מסמך אחד נשלח לרו״ח ואומת', 'מסמכים נשלחו לרו״ח ואומתו') : 'לא נשלחו מסמכים לרו״ח', cnt('new') ? many(cnt('new'), 'הוצאה חדשה נכנסה למורנינג', 'הוצאות חדשות נכנסו למורנינג') : '', cnt('fwd') ? many(cnt('fwd'), 'מייל אחד הועבר למורנינג', 'מיילים הועברו למורנינג') : ''].filter(Boolean)
+      const open = openOf(D, au, now)
+      add('day', 'היום: ' + did.join(', ') + '. ' + (open.length ? 'פתוח: ' + open.join(', ') + '.' : 'הכול סגור.'))
+    }
+  }
+  au.errs = errs
+  // push what is waiting, one notification per kind; at night it waits for the morning
+  const log = [...(au.log || []), ...ev], wait = log.filter(e => !e.p)
+  if (wait.length && !quiet(hourIL(now))) {
+    const groups = {}; for (const e of wait) (groups[e.kind] = groups[e.kind] || []).push(e)
+    let sent = 0, failed = 0
+    for (const [kind, es] of Object.entries(groups)) {
+      const title = (PUSH_T[kind] || 'דוח לרו״ח') + (es.length > 1 ? ' (' + es.length + ')' : '')
+      try { const r = await push({ title, body: es.map(e => e.text).join(' · ').slice(0, 300), tag: 'books-' + kind + '-' + now, url: '/manage/#books' }); sent += (r && r.sent) || 0; failed += (r && r.failed) || 0 }
+      catch (e) { failed++; console.error('push', e) }
+      for (const e of es) e.p = 1
+    }
+    au.push = { at: now, sent, failed }
+  }
+  au.log = log.slice(-300); au.seen = seen
+  au.run = { at: now, ms: Date.now() - t0, ok: !!D, ...out, err: errTxt.join(' · ').slice(0, 300) }
+  await store().setJSON(AUTO, au)
+  return { ...out, events: ev.length, first, err: au.run.err }
 }
 
 const ROUTES = {

@@ -625,6 +625,30 @@ async function tillNote(r, name, isNew) {
     await notify({ title: 'סגירת קופה · ' + dayTxt(r.date), body, tag: 'till-' + r.date, url: '/#till' })
   } catch (e) { console.error('notify till', e) }
 }
+// Pub sales for the management app's accountant report: each day's till closing, and the worked days that have none.
+// A worked day is a business day on which someone outside the brewery roles clocked in (as on the pub's own till screen).
+// A day counts as missing once it is over (06:00 the next morning), from the day till closings began.
+const BREW = ['מבשלה', 'אריזה'], TILL_FROM = '2026-12-06'
+export async function pubSales(from, to) {
+  const bd = bizDay(Date.now())
+  if (!dOK(to) || to > bd) to = bd
+  if (!dOK(from) || from > to) from = to
+  const months = []; for (let m = from.slice(0, 7); m <= to.slice(0, 7) && months.length < 36; m = ymAdd(m, 1)) months.push(m)
+  const [staff, tills, times] = await Promise.all([
+    read('staff'), Promise.all(months.map(m => read('till/' + m))),
+    Promise.all([...months, ymAdd(months[months.length - 1], 1)].map(m => read('time/' + m))), // a night punch is filed by its clock-in month
+  ])
+  const days = []
+  for (const d of tills) for (const r of Object.values(d || {})) if (r && dOK(r.date) && r.date >= from && r.date <= to) days.push({ date: r.date, total: +r.total || 0, guests: +r.guests || 0, at: r.at || 0 })
+  const st = staff || {}, worked = new Set()
+  for (const d of times) for (const [eid, ps] of Object.entries(d || {})) {
+    const e = st[eid]; if (!e || BREW.includes(String(e.role || ''))) continue
+    for (const p of Object.values(ps || {})) if (p && p.in) { const ds = bizDay(p.in); if (ds >= from && ds <= to) worked.add(ds) }
+  }
+  const have = new Set(days.map(x => x.date))
+  const missing = [...worked].filter(ds => ds >= TILL_FROM && ds < bd && !have.has(ds)).sort()
+  return { from, to, tillFrom: TILL_FROM, days: days.sort((a, b) => (a.date < b.date ? -1 : 1)), missing }
+}
 async function delTill(sess, b) {
   const ds = String(b.date || ''); if (!dOK(ds)) bad('חסר תאריך')
   await mutate('till/' + ds.slice(0, 7), d => { if (!d[ds]) return undefined; delete d[ds]; return d })
