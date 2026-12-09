@@ -67,7 +67,8 @@ export async function testMail(cfg) {
 
 // Every mail from outside with a PDF or a picture since a date, the ones that look like invoices,
 // and the mails this mailbox sent to Morning's expense address (forwards), to match against Morning.
-export async function scanMail(cfg, { since, morning }) {
+// known: { mailId: files } parsed in earlier scans, so a message is parsed once; the result's parsed holds the new ones.
+export async function scanMail(cfg, { since, morning, known = {} }) {
   const c = await imapClient(cfg)
   try {
     const lock = await c.getMailboxLock(await allMail(c))
@@ -94,14 +95,20 @@ export async function scanMail(cfg, { since, morning }) {
           if (!files.length) bare.push(mails[mails.length - 1])
         }
       }
-      // Gmail says these have attachments but the structure showed none: read the whole message (a few at most)
-      for (const m of bare.slice(0, 8)) {
+      // Gmail says these have attachments but the structure showed none: read the whole message.
+      // Each message is parsed once (kept by the caller); new ones go invoice-like and newest first, up to 10 per scan.
+      const parsed = {}
+      for (const m of bare) if (known[m.id]) m.files = known[m.id]
+      const todo = bare.filter(m => !known[m.id]).sort((a, b) => (b.invoice - a.invoice) || (b.at - a.at)).slice(0, 10)
+      for (const m of todo) {
         try {
           const files = await parsedFiles(c, m.uid)
           m.files = files.map((f, i) => ({ name: f.filename, type: f.contentType, size: f.content.length, part: 'raw:' + i }))
-          if (!m.invoice && m.files.some(f => INVOICE_RE.test(f.name))) m.invoice = true
+          parsed[m.id] = m.files
         } catch (e) { console.error('parse mail', m.uid, e && e.message) }
       }
+      for (const m of bare) if (!m.invoice && m.files.some(f => INVOICE_RE.test(f.name))) m.invoice = true
+      mails.parsed = parsed
       return mails
     } finally { lock.release() }
   } finally { await close(c) }

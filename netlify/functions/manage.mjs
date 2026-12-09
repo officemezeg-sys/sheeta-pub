@@ -698,8 +698,10 @@ const MAIL_TTL = 10 * 60e3
 async function mailScan(g, cfg, force) {
   const c = await read('cache/mail')
   if (!force && c && c.user === g.user && c.morning === cfg.morning && Date.now() - c.at < MAIL_TTL) return c
-  const mails = await scanMail(g, { since: dAdd(START, -1), morning: cfg.morning })
-  const out = { at: Date.now(), user: g.user, morning: cfg.morning, mails }
+  const known = (await read('cache/mailparts')) || {}
+  const mails = await scanMail(g, { since: dAdd(START, -1), morning: cfg.morning, known })
+  if (Object.keys(mails.parsed || {}).length) await store().setJSON('cache/mailparts', { ...known, ...mails.parsed })
+  const out = { at: Date.now(), user: g.user, morning: cfg.morning, mails: [...mails] }
   await store().setJSON('cache/mail', out)
   return out
 }
