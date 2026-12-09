@@ -79,7 +79,7 @@ export async function scanMail(cfg, { since, morning }) {
       try { kw = new Set((await c.search({ gmraw: base + ' ' + KW }, { uid: true })) || []) } catch (e) { kw = null } // words in the body; subject and file names are checked anyway
       const sent = morning ? ((await c.search({ gmraw: `after:${after} from:me to:${morning}` }, { uid: true })) || []) : []
       const want = [...new Set([...all, ...sent])]
-      const mails = []
+      const mails = [], bare = []
       if (want.length) {
         for await (const m of c.fetch(want, { uid: true, envelope: true, internalDate: true, bodyStructure: true }, { uid: true })) {
           const env = m.envelope || {}, from = (env.from && env.from[0]) || {}, to = (env.to || []).map(x => String(x.address || '').toLowerCase())
@@ -91,19 +91,39 @@ export async function scanMail(cfg, { since, morning }) {
             files, toMorning: !!morning && to.includes(String(morning).toLowerCase()),
             invoice: (kw ? kw.has(m.uid) : false) || INVOICE_RE.test(subject) || files.some(f => INVOICE_RE.test(f.name)),
           })
+          if (!files.length) bare.push(mails[mails.length - 1])
         }
+      }
+      // Gmail says these have attachments but the structure showed none: read the whole message (a few at most)
+      for (const m of bare.slice(0, 8)) {
+        try {
+          const files = await parsedFiles(c, m.uid)
+          m.files = files.map((f, i) => ({ name: f.filename, type: f.contentType, size: f.content.length, part: 'raw:' + i }))
+          if (!m.invoice && m.files.some(f => INVOICE_RE.test(f.name))) m.invoice = true
+        } catch (e) { console.error('parse mail', m.uid, e && e.message) }
       }
       return mails
     } finally { lock.release() }
   } finally { await close(c) }
 }
 
+// The PDFs and pictures of a whole message, parsed (for MIME trees whose structure shows no files).
+async function parsedFiles(c, uid) {
+  const d = await c.download(String(uid), undefined, { uid: true })
+  if (!d || !d.content) return []
+  const chunks = []; for await (const ch of d.content) chunks.push(ch)
+  const mp = await import('mailparser'), parse = mp.simpleParser || (mp.default && mp.default.simpleParser)
+  const msg = await parse(Buffer.concat(chunks))
+  return (msg.attachments || []).filter(a => a.content && a.content.length >= 100 && (FILE.test(String(a.contentType || '')) || EXT.test(a.filename || '')))
+    .map(a => ({ filename: a.filename || (String(a.contentType).includes('pdf') ? 'file.pdf' : 'image.jpg'), contentType: a.contentType, content: a.content }))
+}
 // Download one mail's PDFs and pictures (by UID in All Mail).
 export async function mailFiles(cfg, uid, parts) {
   const c = await imapClient(cfg)
   try {
     const lock = await c.getMailboxLock(await allMail(c))
     try {
+      if (parts.some(p => String(p.part).startsWith('raw:'))) return await parsedFiles(c, uid)
       const out = []
       for (const p of parts) {
         const d = await c.download(String(uid), p.part, { uid: true })
