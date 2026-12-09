@@ -250,7 +250,7 @@ function normDraft(x) {
     id: String(x.id), created: Number(x.creationDate || 0) * 1000, date, reportMonth: String(e.reportingDate || '').slice(0, 7),
     supplier: String((e.supplier && e.supplier.name) || '').replace(/\s+/g, ' ').trim(), number: String(e.number ?? ''), docType: Number(e.documentType || 0),
     category: (e.accountingClassification && e.accountingClassification.title) || '', total: Number(e.amount || 0), vat: Number(e.vat || 0),
-    empty: !!x.hasDefaultValues || !(Number(e.amount) > 0), file: String(x.url || ''),
+    empty: !(Number(e.amount) > 0), defaults: !!x.hasDefaultValues, file: String(x.url || ''),
   }
 }
 const CACHE_V = 3 // 2: income documents keep their can and bottle lines (packs). 3: creation time and file links, for the accountant report
