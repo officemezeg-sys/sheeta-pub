@@ -7,6 +7,7 @@ const SMTP = { host: 'smtp.gmail.com', port: 465, secure: true }
 const FILE = /^(application\/pdf|image\/(png|jpe?g|heic|heif|webp|gif|tiff?))$/i
 const EXT = /\.(pdf|png|jpe?g|heic|heif|webp|gif|tiff?)$/i
 // The words the Gmail filter uses, and a few more that suppliers write.
+import { tnefFiles } from './tnef.mjs'
 const KW = '(חשבונית OR החשבונית OR חשבוניות OR קבלה OR קבלות OR invoice OR receipt OR "דרישת תשלום" OR "חשבון חודשי")'
 export const INVOICE_RE = /חשבוני|קבל[הות]|invoice|receipt|דרישת תשלום|חשבון חודשי|bill\b/i
 
@@ -59,7 +60,6 @@ export function filesOf(node, out = []) {
   return out
 }
 
-const shapeOf = (n, d = 0) => !n ? '' : (n.childNodes && n.childNodes.length ? `${n.type}[${n.childNodes.map(ch => shapeOf(ch, d + 1)).join(',')}]` : `${n.type || '?'}:${n.disposition || ''}:${JSON.stringify(n.dispositionParameters || {})}:${JSON.stringify(n.parameters || {})}:${n.size || 0}`)
 // Check that the address and app password work, for IMAP and for SMTP.
 export async function testMail(cfg) {
   const c = await imapClient(cfg); await close(c)
@@ -93,7 +93,7 @@ export async function scanMail(cfg, { since, morning, known = {} }) {
             files, toMorning: !!morning && to.includes(String(morning).toLowerCase()),
             invoice: (kw ? kw.has(m.uid) : false) || INVOICE_RE.test(subject) || files.some(f => INVOICE_RE.test(f.name)),
           })
-          if (!files.length) { const mm = mails[mails.length - 1]; bare.push(mm); mm.shape = shapeOf(m.bodyStructure) }
+          if (!files.length) bare.push(mails[mails.length - 1])
         }
       }
       // Gmail says these have attachments but the structure showed none: read the whole message.
@@ -104,10 +104,10 @@ export async function scanMail(cfg, { since, morning, known = {} }) {
       const todo = bare.filter(m => !got(m.id)).sort((a, b) => (b.invoice - a.invoice) || (b.at - a.at)).slice(0, 10)
       for (const m of todo) {
         try {
-          const files = await parsedFiles(c, m.uid, m)
+          const files = await parsedFiles(c, m.uid)
           m.files = files.map((f, i) => ({ name: f.filename, type: f.contentType, size: f.content.length, part: 'raw:' + i }))
           if (m.files.length) parsed[m.id] = m.files
-        } catch (e) { console.error('parse mail', m.uid, e && e.message); m.shape = (m.shape || '') + ' | error: ' + (e && e.message) }
+        } catch (e) { console.error('parse mail', m.uid, e && e.message) }
       }
       for (const m of bare) if (!m.invoice && m.files.some(f => INVOICE_RE.test(f.name))) m.invoice = true
       mails.parsed = parsed
@@ -116,17 +116,22 @@ export async function scanMail(cfg, { since, morning, known = {} }) {
   } finally { await close(c) }
 }
 
-// The PDFs and pictures of a whole message, parsed (for MIME trees whose structure shows no files).
-async function parsedFiles(c, uid, dbg) {
+// The PDFs and pictures of a whole message, parsed (for MIME trees whose structure shows no files),
+// with Outlook's winmail.dat unpacked into the files inside it.
+const typeOfName = n => /\.pdf$/i.test(n) ? 'application/pdf' : /\.png$/i.test(n) ? 'image/png' : /\.jpe?g$/i.test(n) ? 'image/jpeg' : /\.gif$/i.test(n) ? 'image/gif' : /\.tiff?$/i.test(n) ? 'image/tiff' : /\.heic$/i.test(n) ? 'image/heic' : 'application/octet-stream'
+async function parsedFiles(c, uid) {
   const d = await c.download(String(uid), undefined, { uid: true })
-  if (!d || !d.content) { if (dbg) dbg.shape += ' | no source'; return [] }
+  if (!d || !d.content) return []
   const chunks = []; for await (const ch of d.content) chunks.push(ch)
   const mp = await import('mailparser'), parse = mp.simpleParser || (mp.default && mp.default.simpleParser)
-  const src = Buffer.concat(chunks)
-  const msg = await parse(src)
-  if (dbg) dbg.shape += ` | source ${src.length}B, parsed: ` + (msg.attachments || []).map(a => `${a.contentType}:${a.filename || '-'}:${a.content ? a.content.length : 0}:${a.contentDisposition || ''}`).join(', ') + ' | head: ' + src.subarray(0, 600).toString('latin1').replace(/\s+/g, ' ').replace(/[^\x20-\x7e]/g, '?').slice(0, 400)
-  return (msg.attachments || []).filter(a => a.content && a.content.length >= 100 && (FILE.test(String(a.contentType || '')) || EXT.test(a.filename || '')))
-    .map(a => ({ filename: a.filename || (String(a.contentType).includes('pdf') ? 'file.pdf' : 'image.jpg'), contentType: a.contentType, content: a.content }))
+  const msg = await parse(Buffer.concat(chunks))
+  const all = []
+  for (const a of msg.attachments || []) {
+    if (!a.content) continue
+    if (/ms-tnef/i.test(String(a.contentType || '')) || /^winmail\.dat$/i.test(a.filename || '')) { for (const f of tnefFiles(a.content)) all.push({ filename: f.filename || 'file', contentType: typeOfName(f.filename || ''), content: f.content }); continue }
+    all.push({ filename: a.filename || (String(a.contentType).includes('pdf') ? 'file.pdf' : 'image.jpg'), contentType: a.contentType, content: a.content })
+  }
+  return all.filter(a => a.content.length >= 100 && (FILE.test(String(a.contentType || '')) || EXT.test(a.filename || '')))
 }
 // Download one mail's PDFs and pictures (by UID in All Mail).
 export async function mailFiles(cfg, uid, parts) {
