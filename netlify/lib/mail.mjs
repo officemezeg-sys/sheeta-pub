@@ -99,8 +99,9 @@ export async function scanMail(cfg, { since, morning, known = {} }) {
       // Gmail says these have attachments but the structure showed none: read the whole message.
       // Each message is parsed once (kept by the caller); new ones go invoice-like and newest first, up to 10 per scan.
       const parsed = {}
-      for (const m of bare) if (known[m.id]) m.files = known[m.id]
-      const todo = bare.filter(m => !known[m.id]).sort((a, b) => (b.invoice - a.invoice) || (b.at - a.at)).slice(0, 10)
+      const got = id => Array.isArray(known[id]) && known[id].length
+      for (const m of bare) if (got(m.id)) m.files = known[m.id]
+      const todo = bare.filter(m => !got(m.id)).sort((a, b) => (b.invoice - a.invoice) || (b.at - a.at)).slice(0, 10)
       for (const m of todo) {
         try {
           const files = await parsedFiles(c, m.uid, m)
