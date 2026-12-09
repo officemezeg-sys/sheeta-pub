@@ -727,7 +727,7 @@ async function books(sess, url) {
     mails = all.filter(x => !x.toMorning).map(x => ({
       id: x.id, at: x.at, subject: x.subject, from: x.from, fromName: x.fromName, invoice: !!x.invoice,
       files: x.files.map(f => ({ name: f.name, size: f.size })), items: byMail[x.id] || [], forwardedAt: x.forwardedAt || [],
-      skip: (A.skip || {})[x.id] || null, appFwd: (A.fwd || {})[x.id] || null,
+      skip: (A.skip || {})[x.id] || null, appFwd: (A.fwd || {})[x.id] || null, ...(x.shape && sess.role === 'owner' ? { shape: String(x.shape).slice(0, 1500) } : {}),
     })).sort((a, b) => b.at - a.at)
   }
   return {
