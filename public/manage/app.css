@@ -156,3 +156,5 @@ table.t2 tfoot td{font-weight:600}
 .cday h3{font:600 13px Rubik,sans-serif;margin:0 0 2px;display:flex;gap:6px;align-items:center}
 @media(max-width:760px){.calgrid{grid-template-columns:minmax(0,1fr)}.cday{min-height:0}.cday.empty{display:none}}
 .dchip.cal{border:1px dashed #7c3aed;color:var(--ink);background:none;cursor:pointer;font:inherit;font-size:12px}
+/* the accountant report: its tables become labelled rows on phones */
+@media(max-width:600px){table.t2.stack td{padding:3px 0;padding-inline-start:7.5em;text-align:start;white-space:normal;border:0}table.t2.stack td.t,table.t2.stack td.n{direction:rtl}table.t2.stack td::before{width:7em;margin-inline-start:-7.5em}table.t2.stack tr{border-bottom:1px solid var(--line)}}

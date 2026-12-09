@@ -15,6 +15,7 @@ const mLabel = m => { const [y, mm] = String(m || '').split('-').map(Number); re
 const dHe = s => s ? s.slice(8, 10) + '.' + s.slice(5, 7) + '.' + s.slice(2, 4) : '—'
 const nextM = m => { let [y, mm] = m.split('-').map(Number); mm++; if (mm > 12) { mm = 1; y++ } return y + '-' + String(mm).padStart(2, '0') }
 const days = (a, b) => Math.round((Date.parse(b + 'T00:00:00Z') - Date.parse(a + 'T00:00:00Z')) / 864e5)
+const kpiGo = (...a) => kpi(...a).replace('<div class="kpi">', '<div class="kpi click" data-act="go" data-id="books" title="לכל ההכנסות וההוצאות, אחת אחת">')
 const kpi = (l, v, s, cls) => `<div class="kpi"><span>${l}</span><b class="${cls || ''}">${v}</b>${s ? `<small>${s}</small>` : ''}</div>`
 
 let TOK = ''; try { TOK = localStorage.getItem('sheeta.manage.tok') || '' } catch (e) {}
@@ -40,7 +41,7 @@ async function call(path, body, okMsg, btn) {
   finally { if (btn && btn.isConnected) btn.removeAttribute('aria-busy') }
 }
 function setTok(t) { TOK = t || ''; try { if (TOK) localStorage.setItem('sheeta.manage.tok', TOK); else localStorage.removeItem('sheeta.manage.tok') } catch (e) {} }
-function logout() { setTok(''); S = null; F = null; CAL = null; DEP = null; closeAll(); boot() }
+function logout() { setTok(''); S = null; F = null; CAL = null; DEP = null; BK = null; closeAll(); boot() }
 async function boot() {
   if (!TOK) { try { const st = await api('status'); NEED = st.setup ? 'login' : 'setup' } catch (e) { NEED = 'login' } draw(); return }
   NEED = null; await load()
@@ -51,6 +52,7 @@ async function load() {
   if (ME().finance && S.morning.configured && !F && !FBUSY && ['home', 'money', 'customers', 'suppliers', 'orders'].includes(view)) loadFin(false)
   if (S.calendar && S.calendar.configured && !CAL && !CALBUSY && !CALERR) loadCal(false)
   if (view === 'deposit' && ME().finance && !DEPBUSY) loadDep(false, true)
+  if (ME().finance && S.morning.configured && !BKBUSY && (view === 'books' || (view === 'home' && !BK && !BKERR))) loadBooks(false, view !== 'books' || !!BK)
 }
 async function loadFin(force) {
   if (FBUSY) return; FBUSY = true; FERR = ''; draw()
@@ -460,17 +462,151 @@ function vDeposit() {
    <div><button class="btn">שמירה</button></div><p class="small mute" style="margin:0">לפי ההסכם: ${c.price} ₪ + מע״מ לכל מכל, ועוד ${nf0.format(c.fee)} ₪ לרבעון מתחת ל־${nf0.format(c.feeUnder)} מכלים. אם מקור ירוק יסכימו ל־90 יום לדוח השנתי, משנים כאן ל־03-31.</p></form></div>` : ''}`
 }
 
+/* ---------- the report for the accountant: every income and expense, and nothing left out on the way ---------- */
+// The loop: a supplier mail reaches office.mezeg → Morning (a draft, then approved) → the accountant. Every step is checked here.
+let BK = null, BKERR = '', BKBUSY = false, BKSEND = null
+async function loadBooks(force, quiet) {
+  if (BKBUSY) return; BKBUSY = true; BKERR = ''; if (!quiet) draw()
+  try { BK = await api('books' + (force ? '?force=1' : '')); if (force) toast('עודכן ממורנינג ומהתיבה') }
+  catch (e) { if (!e.quiet) BKERR = e.msg || 'הדוח לא נטען' }
+  finally { BKBUSY = false; draw(); paintM() }
+}
+const ACCT_T = [305, 320, 330, 400]
+const liveDoc = d => ![3, 4].includes(+d.status)
+const perOf = m => { const [y, mm] = m.split('-').map(Number); return y + '-' + String(mm - ((mm - 1) % 2)).padStart(2, '0') }
+const perLbl = p => HM[+p.slice(5) - 1] + '–' + HM[+p.slice(5)] + ' ' + p.slice(0, 4)
+const ilDay = ms => ms ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms)) : ''
+const ilTime = ms => new Intl.DateTimeFormat('he-IL', { timeZone: 'Asia/Jerusalem', hour: '2-digit', minute: '2-digit' }).format(new Date(ms))
+function bkPeriods() {
+  const cur = S.today.slice(0, 7), ms = []; for (let m = '2026-10'; m <= cur; m = nextM(m)) ms.push(m)
+  const ps = [...new Set(ms.map(perOf))].reverse()
+  return [...ps.map(p => ['p:' + p, 'תקופת מע״מ ' + perLbl(p)]), ...ms.slice().reverse().map(m => ['m:' + m, mLabel(m)]), ['all', 'הכול, מ־18.10.2026']]
+}
+const bkSel = () => { const v = SEL.bp; return bkPeriods().some(([k]) => k === v) ? v : 'p:' + perOf(S.today.slice(0, 7)) }
+const inPer = (P, m) => P === 'all' || (!!m && (P[0] === 'p' ? perOf(m) === P.slice(2) : m === P.slice(2)))
+const SKIPW = { not: 'לא חשבונית', dup: 'כפילות, או נמחק במכוון', manual: 'הוזן במורנינג ידנית', other: 'אחר' }
+// where each document stands with the accountant
+function acctOf(key, d) {
+  const s = BK.sent[key]
+  if (s) return { st: 'ok', txt: (s.how === 'manual' ? 'סומן כנשלח ' : 'נשלח ') + dHe(ilDay(s.at)), by: s.by }
+  if (key[0] === 'd' && BK.cfg.autoFrom && ilDay(d.created) >= BK.cfg.autoFrom) return { st: 'auto', txt: 'מורנינג שולח לבד' }
+  if (key[0] === 'e' && !d.file) return { st: 'nofile', txt: 'אין קובץ במורנינג' }
+  return { st: 'no', txt: 'לא נשלח' }
+}
+const acctPill = (key, d) => { const a = acctOf(key, d); return a.st === 'ok' ? `<span class="pill ok" title="${esc(a.by || '')}">${a.txt}</span>` : a.st === 'auto' ? `<span class="pill" title="לפי ההגדרה במורנינג: העתק מכל מסמך לרואה החשבון">${a.txt}</span>` : `<span class="pill ${a.st === 'nofile' ? 'warn' : 'bad'}">${a.txt}</span>` }
+// everything the report needs, computed once per draw
+function bkCalc() {
+  const P = bkSel(), docs = BK.docs || [], exps = BK.expenses || [], drafts = BK.drafts || [], mails = BK.mails || []
+  const itemName = k => { const [t, id] = [k[0], k.slice(2)]; if (t === 'r') { const d = drafts.find(x => x.id === id); return d ? { kind: 'טיוטה', d } : null } const e = exps.find(x => x.id === id); return e ? { kind: 'אושרה', d: e } : null }
+  const unsent = [...docs.filter(d => ACCT_T.includes(+d.type)).map(d => ['d:' + d.id, d]), ...exps.map(e => ['e:' + e.id, e])].filter(([k, d]) => acctOf(k, d).st === 'no')
+  const noFile = exps.filter(e => acctOf('e:' + e.id, e).st === 'nofile')
+  const now = Date.now()
+  const mailSt = m => m.items.length ? 'in' : m.skip ? 'skip' : m.appFwd && now - m.appFwd.at < 60 * 60e3 ? 'wait' : m.invoice ? 'missing' : 'other'
+  const missing = mails.filter(m => mailSt(m) === 'missing'), waiting = mails.filter(m => mailSt(m) === 'wait')
+  const items = Object.entries(BK.items || {}).map(([id, x]) => ({ id, ...x }))
+  const issues = (!BK.gmail.configured ? 1 : 0) + (BK.gmail.error ? 1 : 0) + drafts.length + missing.length + (BK.deals || []).length + (unsent.length ? 1 : 0) + noFile.length + items.length + (BK.draftsError ? 1 : 0)
+  const pd = docs.filter(d => inPer(P, d.date.slice(0, 7))).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : (+a.number) - (+b.number)))
+  const pe = exps.filter(e => inPer(P, e.reportMonth || e.month)).sort((a, b) => (a.date < b.date ? -1 : 1))
+  const pr = drafts.filter(d => inPer(P, d.reportMonth || d.date.slice(0, 7)))
+  const pm = mails.filter(m => inPer(P, ilDay(m.at).slice(0, 7)))
+  const sg = d => (+d.type === 330 ? -1 : 1), inv = pd.filter(d => [305, 320, 330].includes(+d.type) && liveDoc(d))
+  const tot = {
+    inc: sum(inv, d => sg(d) * Math.abs(+d.exVat)), incVat: sum(inv, d => sg(d) * Math.abs(+d.vat)),
+    paid: sum(pd.filter(d => [400, 320].includes(+d.type) && liveDoc(d)), d => Math.abs(+d.total)),
+    exp: sum(pe.filter(e => e.category !== 'פקדון'), e => +e.exVat), expVat: sum(pe, e => +e.deductibleVat), dep: sum(pe.filter(e => e.category === 'פקדון'), e => +e.exVat),
+    drafts: sum(pr, d => +d.total),
+  }
+  const acctDocs = [...pd.filter(d => ACCT_T.includes(+d.type)).map(d => ['d:' + d.id, d]), ...pe.map(e => ['e:' + e.id, e])]
+  tot.sentN = acctDocs.filter(([k, d]) => ['ok', 'auto'].includes(acctOf(k, d).st)).length; tot.allN = acctDocs.length
+  return { P, itemName, unsent, noFile, mailSt, missing, waiting, items, issues, pd, pe, pr, pm, tot }
+}
+function vBooks() {
+  const note = finNote()
+  if (!S.morning.configured) return `<div class="hd"><h1>דוח לרו״ח</h1></div>${note}`
+  if (!BK) return `<div class="hd"><h1>דוח לרו״ח</h1></div>${BKERR ? `<div class="note"><span><b>הדוח לא נטען:</b> ${esc(BKERR)}</span><span class="sp"></span><button class="btn sm" data-act="bkreload">שוב</button></div>` : '<div class="note">בודק את מורנינג ואת תיבת המייל…</div>'}`
+  const C = bkCalc(), own = ME().role === 'owner', G = BK.gmail
+  const exp = (e, draft) => `<tr><td class="t" data-l="תאריך">${dHe(e.date)}</td><td data-l="ספק">${esc(e.supplier || '—')}${draft ? ' <span class="pill warn">טיוטה, לא אושרה</span>' : ''}</td><td class="t" data-l="מס׳">${esc(e.number || '')}</td><td data-l="סוג">${esc(e.category || '')}</td><td class="n" data-l="בלי מע״מ">${draft ? '—' : money(e.exVat)}</td><td class="n" data-l="מע״מ">${draft ? money(e.vat) : money(e.deductibleVat)}</td><td class="n" data-l="סה״כ">${money(e.total)}</td><td data-l="רואה חשבון">${draft ? '<span class="small mute">אחרי אישור</span>' : acctPill('e:' + e.id, e)}</td><td data-l="">${e.file ? `<a class="small" href="${esc(e.file)}" target="_blank" rel="noopener">קובץ</a>` : ''}</td></tr>`
+  const payOf = d => +d.type === 305 ? (+d.opened > 0 && +d.status === 0 ? `<span class="pill ${days(d.date, S.today) > 45 ? 'bad' : 'warn'}">פתוחה ${money(+d.opened)}</span>` : '<span class="pill ok">שולמה</span>') : +d.type === 300 ? (+d.status === 0 ? '<span class="pill">פתוח</span>' : '<span class="pill">נסגר</span>') : ''
+  const docRow = d => { const k = 'd:' + d.id, sg = +d.type === 330 ? -1 : 1; return `<tr><td class="t" data-l="תאריך">${dHe(d.date)}</td><td data-l="מסמך">${esc(d.typeName)} <span class="t">${esc(d.number)}</span>${!liveDoc(d) ? ' <span class="pill">בוטל</span>' : ''}</td><td data-l="לקוח">${esc(d.client)}</td><td class="n" data-l="בלי מע״מ">${+d.type === 400 ? '—' : money(sg * Math.abs(+d.exVat))}</td><td class="n" data-l="מע״מ">${+d.type === 400 ? '—' : money(sg * Math.abs(+d.vat))}</td><td class="n" data-l="סה״כ">${money(sg * Math.abs(+d.total))}</td><td data-l="תשלום">${payOf(d)}</td><td data-l="רואה חשבון">${ACCT_T.includes(+d.type) ? acctPill(k, d) : '<span class="small mute">לא נשלח לרו״ח</span>'}</td><td data-l="">${d.pdf ? `<a class="small" href="${esc(d.pdf)}" target="_blank" rel="noopener">PDF</a>` : ''}</td></tr>` }
+  const mailRow = m => {
+    const st = C.mailSt(m), it = m.items.map(C.itemName).filter(Boolean)
+    const stTxt = st === 'in' ? it.map(x => `<span class="pill ${x.kind === 'אושרה' ? 'ok' : 'warn'}">${x.kind}: ${esc(x.d.supplier || 'בלי ספק')}${x.d.total ? ' ' + nf0.format(Math.abs(x.d.total)) + ' ₪' : ''}</span>`).join(' ') || '<span class="pill ok">במורנינג</span>'
+      : st === 'skip' ? `<span class="pill">סומן: ${esc(SKIPW[m.skip.why] || m.skip.why)}</span> <button class="linkbtn" data-act="mailunskip" data-id="${esc(m.id)}">ביטול</button>`
+      : st === 'wait' ? `<span class="pill">הועבר ב־${ilTime(m.appFwd.at)}, מחכה למורנינג</span>`
+      : st === 'missing' ? `<span class="pill bad">לא הגיע למורנינג</span>` : '<span class="small mute">לא נראה כמו חשבונית</span>'
+    const acts = st === 'missing' || st === 'other' ? `<div class="small" style="margin-top:4px"><button class="linkbtn" data-act="mailfwd" data-id="${esc(m.id)}">להעביר למורנינג</button> · <button class="linkbtn" data-act="mailskipm" data-id="${esc(m.id)}">${st === 'missing' ? 'זו לא חשבונית / טופל' : 'סימון כטופל'}</button></div>` : ''
+    return `<tr><td class="t" data-l="התקבל">${dHe(ilDay(m.at))} <span class="small mute">${ilTime(m.at)}</span></td><td data-l="מאת">${esc(m.fromName || m.from)}<div class="small mute" dir="ltr" style="text-align:start">${esc(m.from)}</div></td><td data-l="נושא">${esc(m.subject || '(בלי נושא)')}<div class="small mute">${m.files.map(f => esc(f.name)).join(' · ')}</div></td><td data-l="במורנינג">${stTxt}${acts}</td></tr>`
+  }
+  // what is open, across all months since 18.10
+  const al = []
+  if (!G.configured) al.push(`<div class="alert"><span class="pill bad">תיבה</span><div class="grow">תיבת המייל office.mezeg עוד לא מחוברת לאפליקציה, ולכן אי אפשר לבדוק שכל חשבונית שהגיעה במייל נכנסה למורנינג, ואי אפשר לשלוח לרו״ח. ${own ? '<a href="#settings">חיבור בהגדרות</a>' : 'בן מחבר אותה בהגדרות.'}</div></div>`)
+  if (G.error) al.push(`<div class="alert"><span class="pill bad">תיבה</span><div class="grow">התיבה לא נבדקה: ${esc(G.error)}</div></div>`)
+  if (BK.draftsError) al.push(`<div class="alert"><span class="pill bad">מורנינג</span><div class="grow">הטיוטות לא נטענו: ${esc(BK.draftsError)}</div></div>`)
+  for (const d of (BK.drafts || []).slice().sort((a, b) => a.created - b.created)) al.push(`<div class="alert"><span class="pill warn">טיוטה</span><div class="grow">במורנינג מחכה לאישור${d.empty ? ' (מורנינג לא זיהה את הפרטים)' : ''}: <b>${esc(d.supplier || 'בלי ספק')}</b>${d.number ? ' ' + esc(d.number) : ''}${d.total ? ', ' + money(d.total) : ''} · נכנסה ${dHe(ilDay(d.created))}${d.file ? ` · <a href="${esc(d.file)}" target="_blank" rel="noopener">הקובץ</a>` : ''}<div class="small mute">מאשרים או מוחקים במורנינג, בהוצאות ← טיוטות.</div></div></div>`)
+  for (const m of C.missing) al.push(`<div class="alert"><span class="pill bad">מייל</span><div class="grow">חשבונית במייל שלא הגיעה למורנינג: <b>${esc(m.fromName || m.from)}</b>, "${esc(m.subject)}" · ${dHe(ilDay(m.at))}<div class="small" style="margin-top:2px"><button class="linkbtn" data-act="mailfwd" data-id="${esc(m.id)}">להעביר למורנינג</button> · <button class="linkbtn" data-act="mailskipm" data-id="${esc(m.id)}">זו לא חשבונית / טופל</button></div></div></div>`)
+  for (const m of C.waiting) al.push(`<div class="alert"><span class="pill">מייל</span><div class="grow">הועבר למורנינג ב־${ilTime(m.appFwd.at)}: "${esc(m.subject)}". הטיוטה מופיעה בדרך כלל תוך כמה דקות.</div></div>`)
+  for (const x of BK.deals || []) al.push(`<div class="alert"><span class="pill bad">חשבונית מס</span><div class="grow"><b>${esc(x.client)}</b> שילם על חשבון עסקה ${esc(x.number)} (${money(Math.abs(x.total))}, קבלה ${esc(x.receipts.map(r => r.number).join(', '))}), ועוד לא הופקה חשבונית מס. מפיקים אותה במורנינג מתוך חשבון העסקה.</div></div>`)
+  for (const e of C.noFile) al.push(`<div class="alert"><span class="pill warn">קובץ</span><div class="grow">הוצאה בלי קובץ במורנינג, אי אפשר לשלוח אותה: ${esc(e.supplier)} ${esc(e.number)} · ${dHe(e.date)} · ${money(e.total)} <button class="linkbtn" data-act="acctmark" data-id="${esc('e:' + e.id)}">סימון כנשלח</button></div></div>`)
+  if (C.unsent.length) al.push(`<div class="alert"><span class="pill bad">רו״ח</span><div class="grow"><b>${C.unsent.length} מסמכים</b> עוד לא נשלחו לרואה החשבון (${C.unsent.filter(([k]) => k[0] === 'd').length} הכנסות, ${C.unsent.filter(([k]) => k[0] === 'e').length} הוצאות).${BK.cfg.to ? '' : ' צריך קודם להזין את כתובת המייל של רואה החשבון בהגדרות.'}<div style="margin-top:6px"><button class="btn sm y" data-act="acctall"${!G.configured || !BK.cfg.to || BKSEND ? ' disabled' : ''}>${BKSEND ? `שולח… ${BKSEND.done} מתוך ${BKSEND.total}` : 'שליחת כולם לרו״ח'}</button></div></div></div>`)
+  for (const x of C.items) al.push(`<div class="alert"><span class="pill warn">חסר</span><div class="grow">${esc(x.text)}${x.amount ? ' · ' + money(x.amount) : ''} <span class="small mute">(נרשם ${dHe(x.at)})</span> <button class="linkbtn" data-act="acctitemdel" data-id="${esc(x.id)}">טופל</button></div></div>`)
+  const T = C.tot, when = new Date(BK.at)
+  return `<div class="hd"><h1>דוח לרו״ח</h1><span class="sp"></span><select id="bpsel" style="width:auto">${bkPeriods().map(([k, l]) => `<option value="${k}"${k === C.P ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select><button class="btn sm" data-act="bkcopy">העתקה לאקסל</button><button class="btn sm" data-act="bkreload"${BKBUSY ? ' aria-busy="true"' : ''}>רענון</button></div>
+  ${note}<p class="small mute" style="margin-top:-6px">כל מסמך עובר שלוש תחנות: המייל ← מורנינג ← רואה החשבון. מורנינג עודכן ב־${when.getHours()}:${String(when.getMinutes()).padStart(2, '0')}${G.at ? ', התיבה ב־' + ilTime(G.at) : ''}.</p>
+  ${C.issues ? `<div class="warnbox"><b>${C.issues === 1 ? 'דבר אחד פתוח' : C.issues + ' דברים פתוחים'}</b>, מכל החודשים מ־18.10.2026. עד שהם נסגרים, הדוח לא שלם.</div>` : `<div class="note" style="border:1px solid var(--ok)"><span class="pill ok">הכול סגור</span><span>כל חשבונית שהגיעה במייל נמצאת במורנינג ואושרה, וכל מסמך נשלח לרואה החשבון.</span></div>`}
+  <div class="card"><div class="hd" style="margin-bottom:6px"><h2>מה פתוח</h2><span class="sp"></span><button class="btn sm" data-act="acctitemadd">רישום משהו שחסר</button></div>${al.join('') || '<p class="mute" style="margin:0">אין כלום פתוח.</p>'}</div>
+  <div class="kpis" style="margin-top:16px">${kpi('הכנסות (חשבוניות מס)', money(T.inc), 'מע״מ עסקאות ' + money(T.incVat))}${kpi('תקבולים', money(T.paid), 'קבלות וחשבוניות מס/קבלה')}${kpi('הוצאות שאושרו', money(T.exp), 'מע״מ תשומות ' + money(T.expVat) + (T.dep ? ' · ועוד פיקדון ' + money(T.dep) : ''))}${kpi('טיוטות שלא אושרו', int(C.pr.length), C.pr.length ? money(T.drafts) + ' כולל מע״מ' : 'אין', C.pr.length ? 'neg' : '')}${kpi('נשלח לרו״ח', `${T.sentN}/${T.allN}`, 'מסמכים בתקופה', T.sentN < T.allN ? 'neg' : '')}</div>
+  <div class="sec"><h2>הכנסות</h2><div class="card scroll"><table class="t2 stack"><thead><tr><th>תאריך</th><th>מסמך</th><th>לקוח</th><th class="n">בלי מע״מ</th><th class="n">מע״מ</th><th class="n">סה״כ</th><th>תשלום</th><th>רואה חשבון</th><th></th></tr></thead><tbody>${C.pd.map(docRow).join('') || '<tr><td colspan="9" class="mute">אין מסמכי הכנסה בתקופה הזו.</td></tr>'}</tbody></table></div>
+   <p class="small mute">מכל המסמכים שהופקו במורנינג. לרואה החשבון נשלחים חשבוניות מס, חשבוניות מס/קבלה, זיכויים וקבלות. חשבון עסקה והצעת מחיר לא.</p></div>
+  <div class="sec"><h2>הוצאות</h2><div class="card scroll"><table class="t2 stack"><thead><tr><th>תאריך</th><th>ספק</th><th>מס׳</th><th>סוג</th><th class="n">בלי מע״מ</th><th class="n">מע״מ</th><th class="n">סה״כ</th><th>רואה חשבון</th><th></th></tr></thead><tbody>${[...C.pe.map(e => exp(e, false)), ...C.pr.map(d => exp(d, true))].join('') || '<tr><td colspan="9" class="mute">אין הוצאות בתקופה הזו.</td></tr>'}</tbody></table></div>
+   <p class="small mute">לפי תקופת הדיווח במורנינג. טיוטה נכנסת לדוח רק אחרי שמאשרים אותה במורנינג.</p></div>
+  <div class="sec"><div class="hd" style="margin-bottom:10px"><h2>מיילים עם קבצים בתיבה</h2><span class="sp"></span>${G.configured ? `<label class="chk small"><input type="checkbox" id="bkall"${SEL.bkall ? ' checked' : ''}> להציג גם מה שלא נראה כמו חשבונית</label>` : ''}</div>
+   ${G.configured ? `<div class="card scroll"><table class="t2 stack"><thead><tr><th>התקבל</th><th>מאת</th><th>נושא וקבצים</th><th>במורנינג</th></tr></thead><tbody>${C.pm.filter(m => SEL.bkall || C.mailSt(m) !== 'other').map(mailRow).join('') || '<tr><td colspan="4" class="mute">אין מיילים עם חשבונית בתקופה הזו.</td></tr>'}</tbody></table></div><p class="small mute">כל מייל ב־${esc(G.user)} עם PDF או תמונה. מייל שנראה כמו חשבונית חייב להגיע למורנינג, או לקבל סימון שהוא לא חשבונית. ההתאמה למורנינג לפי הזמן: מורנינג פותח טיוטה כמה דקות אחרי שהמייל מועבר אליו.</p>` : '<p class="mute">כשהתיבה תחובר, כאן יופיע כל מייל עם חשבונית, ולידו אם הוא הגיע למורנינג.</p>'}</div>`
+}
+function bkTsv() {
+  const C = bkCalc(), n = v => (Math.round(v * 100) / 100).toFixed(2), rows = [['סוג', 'תאריך', 'מסמך', 'מספר', 'לקוח / ספק', 'קטגוריה', 'בלי מע״מ', 'מע״מ', 'סה״כ', 'רואה חשבון']]
+  for (const d of C.pd) { const sg = +d.type === 330 ? -1 : 1; rows.push(['הכנסה', dHe(d.date), d.typeName, d.number, d.client, '', n(sg * Math.abs(+d.exVat)), n(sg * Math.abs(+d.vat)), n(sg * Math.abs(+d.total)), ACCT_T.includes(+d.type) ? acctOf('d:' + d.id, d).txt : '']) }
+  for (const e of C.pe) rows.push(['הוצאה', dHe(e.date), '', e.number, e.supplier, e.category, n(e.exVat), n(e.deductibleVat), n(e.total), acctOf('e:' + e.id, e).txt])
+  for (const d of C.pr) rows.push(['טיוטה', dHe(d.date), '', d.number, d.supplier, d.category, '', n(d.vat), n(d.total), 'לא אושרה'])
+  return rows.map(r => r.map(x => String(x ?? '').replace(/[\t\n]/g, ' ')).join('\t')).join('\n')
+}
+async function acctAll(btn) {
+  if (BKSEND) return
+  const keys = bkCalc().unsent.map(([k]) => k)
+  if (!keys.length) return
+  BKSEND = { done: 0, total: keys.length, failed: [] }; draw()
+  try {
+    for (let i = 0; i < keys.length; i += 3) {
+      let j
+      try { j = await api('acctsend', { keys: keys.slice(i, i + 3) }) } catch (e) { if (e.quiet) return; BKSEND.failed.push(...keys.slice(i, i + 3).map(k => ({ k, why: e.msg || 'לא נשלח' }))); if (e.status === 412) break; continue }
+      for (const k of j.sent) BK.sent[k] = { at: Date.now(), by: ME().name, how: 'app' }
+      BKSEND.failed.push(...j.failed); BKSEND.done = Math.min(keys.length, i + 3); draw()
+    }
+  } finally {
+    const f = BKSEND.failed, ok = BKSEND.total - f.length; BKSEND = null
+    await loadBooks(false, true)
+    if (f.length) openM(() => `<h2>${ok ? `נשלחו ${ok}, ו־${f.length} לא נשלחו` : 'לא נשלח'}</h2><div class="list" style="margin-top:10px">${f.map(x => { const d = x.k[0] === 'd' ? (BK.docs || []).find(y => 'd:' + y.id === x.k) : (BK.expenses || []).find(y => 'e:' + y.id === x.k); return `<div class="li"><span class="grow">${d ? esc(x.k[0] === 'd' ? d.typeName + ' ' + d.number + ' · ' + d.client : d.supplier + ' ' + d.number) : esc(x.k)}<div class="small neg">${esc(x.why)}</div></span></div>` }).join('')}</div><p class="small mute">אפשר לנסות שוב. מה שנשלח מסומן ולא יישלח פעמיים.</p>`)
+    else toast(`נשלחו ${ok} מסמכים לרואה החשבון`)
+  }
+}
+function skipModal(id) {
+  const m = (BK.mails || []).find(x => x.id === id); if (!m) return
+  openM(() => `<h2>סימון המייל כטופל</h2><p class="mute">${esc(m.fromName || m.from)} · "${esc(m.subject)}" · ${dHe(ilDay(m.at))}</p><form class="stack-f" data-form="mailskip" data-id="${esc(id)}"><label>למה${sel('why', Object.entries(SKIPW))}</label><label>הערה<input name="note" maxlength="80" placeholder="למשל: חוזה נאייקס, לא חשבונית"></label><div><button class="btn y">סימון</button></div><p class="small mute" style="margin:0">המייל לא יופיע יותר ב"מה פתוח". אפשר לבטל את הסימון מהרשימה.</p></form>`)
+}
+function itemModal() {
+  openM(() => `<h2>רישום משהו שחסר</h2><p class="mute">למשל חשבונית שספק עוד לא שלח. היא תופיע ב"מה פתוח" עד שמסמנים "טופל".</p><form class="stack-f" data-form="acctitem"><label>מה חסר<input name="text" maxlength="200" required placeholder="למשל: זוהר דליה, חשבונית IN264007604 מ־23.11"></label><label>סכום (לא חובה)<input name="amount" type="number" min="0" step="0.01"></label><div><button class="btn y">רישום</button></div></form>`)
+}
+
 /* ---------- drawing ---------- */
-const TABS = [['home', 'בית'], ['orders', 'הזמנות'], ['delivery', 'משלוחים'], ['calendar', 'יומן'], ['customers', 'לקוחות'], ['suppliers', 'ספקים'], ['stock', 'מוצרים ומלאי'], ['money', 'כספים'], ['deposit', 'פיקדון'], ['settings', 'הגדרות']]
+const TABS = [['home', 'בית'], ['orders', 'הזמנות'], ['delivery', 'משלוחים'], ['calendar', 'יומן'], ['customers', 'לקוחות'], ['suppliers', 'ספקים'], ['stock', 'מוצרים ומלאי'], ['money', 'כספים'], ['books', 'דוח לרו״ח'], ['deposit', 'פיקדון'], ['settings', 'הגדרות']]
 function draw() {
   const app = $('#app')
   if (NEED === 'login' || NEED === 'setup') { $('#nav').innerHTML = ''; $('#who').innerHTML = ''; app.innerHTML = `<div class="wrap">${NEED === 'setup' ? vSetup() : vLogin()}</div>`; return }
   if (!S) return
-  const tabs = TABS.filter(([k]) => (k !== 'money' && k !== 'deposit') || ME().finance)
+  const tabs = TABS.filter(([k]) => !['money', 'deposit', 'books'].includes(k) || ME().finance)
   if (!tabs.some(([k]) => k === view)) view = 'home'
   $('#nav').innerHTML = tabs.map(([k, l]) => `<a href="#${k}"${k === view ? ' aria-current="page"' : ''}>${l}</a>`).join('')
   $('#who').innerHTML = `<span class="who-n">${esc(ME().name || '')}</span><button data-act="logout">יציאה</button>`
-  const V = { home: vHome, orders: vOrders, delivery: vDelivery, calendar: vCalendar, customers: vCustomers, suppliers: vSuppliers, stock: vStock, money: vMoney, deposit: vDeposit, settings: vSettings }[view]
+  const V = { home: vHome, orders: vOrders, delivery: vDelivery, calendar: vCalendar, customers: vCustomers, suppliers: vSuppliers, stock: vStock, money: vMoney, books: vBooks, deposit: vDeposit, settings: vSettings }[view]
   app.innerHTML = `<div class="wrap">${V()}</div>`
 }
 function vLogin() { return `<div class="auth"><form class="card authcard stack-f" data-form="login"><h1>כניסה</h1><p class="mute" style="margin:0">ניהול מבשלת שיטה: הזמנות, לקוחות, מלאי וכספים.</p><label>מספר טלפון<input name="phone" type="tel" inputmode="tel" autocomplete="tel" dir="ltr" required></label><label>סיסמה<input name="password" type="password" autocomplete="current-password" dir="ltr" required></label><button class="btn y big">כניסה</button></form></div>` }
@@ -499,6 +635,7 @@ function vHome() {
   if (RB.un.length) al.push(`<div class="alert"><span class="pill warn">שיבוץ</span><div class="grow">${RB.un.length === 1 ? 'הזמנה פתוחה אחת' : RB.un.length + ' הזמנות פתוחות'} בלי תאריך אספקה. <a href="#delivery">למשלוחים</a></div></div>`)
   for (const [c, v] of Object.entries(RB.L)) if (v.n > 0 && v.since && days(v.since, today) > hold) al.push(`<div class="alert"><span class="pill warn">חביות</span><div class="grow">${nf0.format(v.n)} חביות אצל <b>${esc(custName(c))}</b>, הוותיקה שם ${days(v.since, today)} ימים <button class="linkbtn" data-act="kegret" data-id="${esc(c)}">איסוף</button></div></div>`)
   for (const it of (S.deposit && S.deposit.due) || []) al.push(`<div class="alert"><span class="pill ${it.late ? 'bad' : 'warn'}">פיקדון</span><div class="grow click" data-act="go" data-id="deposit">${esc(it.title)}: ${it.late ? 'באיחור, היה צריך לשלוח' : 'לשלוח'} ${it.kind === 'year' ? 'לרו״ח ולמקור ירוק' : 'למקור ירוק'} עד ${dFull(it.due)}</div></div>`)
+  if (ME().finance && BK) { const n = bkCalc().issues; if (n) al.unshift(`<div class="alert"><span class="pill bad">רו״ח</span><div class="grow click" data-act="go" data-id="books">${n === 1 ? 'דבר אחד פתוח' : n + ' דברים פתוחים'} בדוח לרו״ח: טיוטות במורנינג, מיילים שלא הגיעו למורנינג או מסמכים שלא נשלחו. <a href="#books">לדוח</a></div></div>`) }
   let money = ''
   if (ME().finance && FIN) {
     const m = finMonth(), r = FIN.monthly.find(x => x.month === m) || {}, arT = sum(FIN.ar.filter(d => d.billed), d => d.opened), old = FIN.ar.filter(d => d.billed && d.days > 45)
@@ -568,7 +705,7 @@ function vMoney() {
   ${note}<p class="small mute" style="margin-top:-6px">הכול בלי מע״מ. הכנסה נרשמת רק כשיש קבלה על חשבונית מס, בחודש הקבלה. עודכן ממורנינג ב־${when.getHours()}:${String(when.getMinutes()).padStart(2, '0')}.</p>
   ${miss.length ? `<div class="warnbox"><b>עוד לא נרשמו לחודש הזה:</b> ${esc(miss.join(', '))}. עד שיירשמו, התוצאה כאן גבוהה מהאמת.</div>` : ''}
   ${F.payrollError ? `<div class="warnbox">${esc(F.payrollError)}</div>` : ''}
-  <div class="kpis">${kpi('הכנסות (קבלות)', money(r.income), `${r.docs || 0} חשבוניות שולמו · חויבו החודש ${money(r.invoiced)}`)}${kpi('הוצאות', money(r.costs), `מורנינג ${money(r.costsMorning)} · מס קנייה ${money(r.beerTax)} · שכר מבשלה ${money(r.payroll)} · ידני ${money(r.costsManual)}`)}${kpi('תוצאה', money(r.profit), r.income ? 'שיעור ' + pct(r.profit / r.income) : '', r.profit < 0 ? 'neg' : '')}${kpi('ליטרי בירה', int(r.liters), `מחיר ממוצע בחביות ${money1(r.ppl)} · אחרי מס ${money1(r.pplNet)}`)}${kpi('ממתין לתשלום', money(arT), `ועוד ${money(unb)} בחשבונות עסקה`)}</div>
+  <div class="kpis">${kpiGo('הכנסות (קבלות)', money(r.income), `${r.docs || 0} חשבוניות שולמו · חויבו החודש ${money(r.invoiced)}`)}${kpiGo('הוצאות', money(r.costs), `מורנינג ${money(r.costsMorning)} · מס קנייה ${money(r.beerTax)} · שכר מבשלה ${money(r.payroll)} · ידני ${money(r.costsManual)}`)}${kpi('תוצאה', money(r.profit), r.income ? 'שיעור ' + pct(r.profit / r.income) : '', r.profit < 0 ? 'neg' : '')}${kpi('ליטרי בירה', int(r.liters), `מחיר ממוצע בחביות ${money1(r.ppl)} · אחרי מס ${money1(r.pplNet)}`)}${kpi('ממתין לתשלום', money(arT), `ועוד ${money(unb)} בחשבונות עסקה`)}</div>
   <div class="g2"><div class="card"><h2>הכנסות מול הוצאות</h2><div class="trend">${ms.map(x => `<div class="mo${x.month === m ? ' sel' : ''}" data-act="msel" data-id="${x.month}"><b class="${x.profit < 0 ? 'neg' : ''}">${x.income || x.costs ? nf0.format(Math.round(x.profit / 1000)) + 'K' : ''}</b><div class="pair"><i style="height:${x.income / mx * 100}%" title="הכנסות"></i><i class="c" style="height:${x.costs / mx * 100}%" title="הוצאות"></i></div><small>${HM[+x.month.slice(5) - 1]}</small></div>`).join('')}</div><p class="small mute">ירוק: הכנסות. אפור: הוצאות. המספר מעל: התוצאה באלפי ₪.</p></div>
   <div class="card"><h2>לאן הלך הכסף</h2><div class="bars">${cats.map(([c, v]) => `<div class="bar2"><span>${esc(c)}</span><i class="${/\(ידני\)$/.test(c) ? 'm' : ''}" style="width:${Math.max(2, v / cmx * 100)}%"></i>${money(v)}</div>`).join('') || '<p class="mute">אין הוצאות בחודש הזה.</p>'}</div></div></div>
   <div class="sec"><h2>מס קנייה על בירה</h2><p>ב${mLabel(m)} נמכרו <b>${int(r.liters)}</b> ליטר. לפי <span class="t">${nf2.format(r.rate || curRate)} ₪</span> לליטר, המס הוא <b>${money(r.beerTax)}</b>.</p>
@@ -591,6 +728,14 @@ function vSettings() {
   <form class="card stack-f" data-form="calendar"><h2>חיבור ליומן Google</h2>${S.calendar && S.calendar.configured ? `<p style="margin:0"><span class="pill ok">מחובר</span> ${esc(S.calendar.name || 'יומן')}. האפליקציה קוראת ממנו כל 10 דקות. <button type="button" class="linkbtn" data-act="caloff" style="min-height:0">ניתוק</button></p>` : `<p style="margin:0">האפליקציה קוראת את היומן המשותף דרך "הכתובת הסודית בפורמט iCal" שלו:</p><ol class="small" style="margin:0;padding-inline-start:20px"><li>ביומן Google במחשב, מחוברים כ־office.mezeg@gmail.com.</li><li>ליד היומן MEZEG+Shitta: שלוש הנקודות ← "הגדרות ושיתוף".</li><li>בחלק "שילוב היומן": מעתיקים את "כתובת סודית בפורמט iCal".</li><li>מדביקים כאן ושומרים.</li></ol>`}
    <label>${S.calendar && S.calendar.configured ? 'החלפת הכתובת' : 'הכתובת הסודית בפורמט iCal'}<input name="url" type="url" dir="ltr" autocomplete="off" placeholder="https://calendar.google.com/calendar/ical/…/basic.ics" required></label>
    <div><button class="btn y">שמירה ובדיקה</button></div><p class="small mute" style="margin:0">הכתובת נשמרת בשרת של האפליקציה ולא מוצגת שוב. מי שמחזיק אותה יכול לקרוא את היומן, אז לא שולחים אותה לאף אחד.</p></form>
+  <form class="card stack-f" data-form="gmail"><h2>תיבת המייל של העסק</h2>${S.gmail && S.gmail.configured ? `<p style="margin:0"><span class="pill ok">מחוברת</span> <span dir="ltr">${esc(S.gmail.user)}</span>. האפליקציה בודקת בה שכל חשבונית הגיעה למורנינג, ושולחת ממנה לרואה החשבון. <button type="button" class="linkbtn" data-act="gmailoff" style="min-height:0">ניתוק</button></p>` : `<p style="margin:0">כדי לבדוק שכל חשבונית שמגיעה במייל נכנסת למורנינג, ולשלוח מסמכים לרואה החשבון, האפליקציה צריכה גישה לתיבה office.mezeg עם "סיסמת אפליקציה" של Google:</p><ol class="small" style="margin:0;padding-inline-start:20px"><li>מחוברים ל־Google בתור office.mezeg@gmail.com, ופותחים את <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">myaccount.google.com/apppasswords</a>. אם כתוב שזה לא זמין, מפעילים קודם "אימות דו־שלבי" באבטחה של החשבון.</li><li>בשם האפליקציה כותבים "שיטה ניהול" ולוחצים "יצירה".</li><li>מעתיקים את 16 האותיות שמופיעות ומדביקים כאן.</li></ol>`}
+   <div class="f2"><label>כתובת Gmail<input name="user" type="email" dir="ltr" autocomplete="off" value="${esc((S.gmail && S.gmail.user) || 'office.mezeg@gmail.com')}" required></label><label>סיסמת אפליקציה (16 אותיות)<input name="pass" type="password" dir="ltr" autocomplete="off" required></label></div>
+   <div><button class="btn y">${S.gmail && S.gmail.configured ? 'החלפה ובדיקה' : 'חיבור ובדיקה'}</button></div><p class="small mute" style="margin:0">הסיסמה נשמרת רק בשרת של האפליקציה ולא מוצגת שוב. אפשר לבטל אותה בכל רגע באותו עמוד של Google.</p></form>
+  ${S.acct ? `<form class="card stack-f" data-form="acctcfg"><h2>רואה החשבון ומורנינג</h2>
+   <label>המייל של רואה החשבון (ריווחית)<input name="to" type="email" dir="ltr" autocomplete="off" value="${esc(S.acct.to)}" placeholder="למשל 123456789@rivh.it"></label>
+   <label>כתובת ההוצאות של מורנינג<input name="morning" type="email" dir="ltr" autocomplete="off" value="${esc(S.acct.morning)}" placeholder="…@expenses.morning.co"></label>
+   <label>מורנינג שולח לרו״ח בעצמו את מסמכי ההכנסה, ממסמכים שהופקו מ־<input name="autoFrom" type="date" value="${esc(S.acct.autoFrom)}"></label>
+   <div><button class="btn">שמירה</button></div><p class="small mute" style="margin:0">כתובת ההוצאות של מורנינג נמצאת במורנינג בהוצאות ← "העלאת הוצאות במייל". התאריך: מאז שהופעל במורנינג "העתק מכל מסמך הנהלת חשבונות שהפקתי". אם מכבים את זה במורנינג, מוחקים כאן את התאריך, והאפליקציה תשלח גם את מסמכי ההכנסה.</p></form>` : ''}
   <form class="card stack-f" data-form="settings"><h2>מחירים וחישובים</h2><div class="f2"><label>מחיר סיטונאי לליטר (₪)<input name="listPrice" type="number" step="0.5" value="${esc(S.settings.listPrice || 18)}"></label><label>ליטרים בחבית<input name="kegLiters" type="number" value="${esc(S.settings.kegLiters || 20)}"></label><label>מע״מ (%)<input name="vatRate" type="number" value="${esc(S.settings.vatRate || 18)}"></label></div><div><button class="btn">שמירה</button></div></form>` : ''}
   <form class="card stack-f" data-form="password"><h2>הסיסמה שלי</h2><label>הסיסמה הנוכחית<input name="old" type="password" autocomplete="current-password" dir="ltr" required></label><label>סיסמה חדשה, לפחות 6 תווים<input name="password" type="password" autocomplete="new-password" dir="ltr" required minlength="6"></label><div><button class="btn">החלפה</button></div></form></div>
   ${own ? `<div class="card"><div class="hd"><h2>מי נכנס למערכת</h2><span class="sp"></span><button class="btn sm y" data-act="user">משתמש חדש</button></div><div class="list">${S.users.map(u => `<div class="li click" data-act="user" data-id="${esc(u.id)}"><div class="grow"><b>${esc(u.name)}</b> <span class="small mute t">${esc(u.phone)}</span><div class="small mute">${u.role === 'owner' ? 'בעלים, רואה הכול' : (u.finance ? 'רואה הכול, כולל כספים' : 'רואה הכול חוץ מכספים')}</div></div>${u.active ? '' : '<span class="pill bad">מנותק</span>'}</div>`).join('')}</div><p class="small mute">כל אחד נכנס עם הטלפון שלו וסיסמה. את הסיסמה הראשונה אתה קובע, והוא יכול להחליף אותה בהגדרות.</p></div>` : '<div class="card"><h2>מה אפשר לשנות כאן</h2><p style="margin:0">החיבור למורנינג, המחירים והמשתמשים בידי בן.</p></div>'}</div>`
@@ -727,6 +872,15 @@ const A = {
   ardel: (i) => { readAreas(); AR.splice(+i, 1); if (!AR.length) AR.push({ id: '', name: '', days: [], note: '' }); paintM() },
   ldel: (i) => { readLines(); OL.splice(+i, 1); if (!OL.length) OL.push({ productId: '', qty: 1, price: 0 }); paintM() },
   depreload: () => loadDep(true),
+  bkreload: () => loadBooks(true), bkcopy: () => copyText(bkTsv(), 'הדוח הועתק. מדביקים באקסל'),
+  acctall: (x, b) => acctAll(b),
+  acctmark: async (k, b) => { if (await call('acctmark', { key: k }, 'סומן כנשלח', b)) loadBooks(false, true) },
+  mailfwd: async (id, b) => { if (!armed(b)) return; const j = await call('mailfwd', { id }, '', b); if (j) { toast(`הועבר למורנינג (${j.files} קבצים). הטיוטה תופיע תוך כמה דקות`); loadBooks(false, true) } },
+  mailskipm: (id) => skipModal(id),
+  mailunskip: async (id, b) => { if (await call('mailskip', { id, undo: true }, 'הסימון בוטל', b)) loadBooks(false, true) },
+  acctitemadd: () => itemModal(),
+  acctitemdel: async (id, b) => { if (!armed(b)) return; if (await call('acctitem', { id }, 'נסגר', b)) loadBooks(false, true) },
+  gmailoff: async (x, b) => { if (!armed(b)) return; if (await call('gmail', { clear: true }, 'התיבה נותקה', b)) BK = null },
   depdl: (q, b) => dlFile('depositfile?q=' + encodeURIComponent(q), b), depdly: (y, b) => dlFile('depositfile?y=' + encodeURIComponent(y), b),
   depsent: async (q, b) => { if (await call('depsent', { q }, 'סומן: נשלח', b)) loadDep(false, true) },
   depunsent: async (q, b) => { if (!armed(b)) return; if (await call('depsent', { q, undo: true }, 'הסימון בוטל', b)) loadDep(false, true) },
@@ -746,6 +900,8 @@ document.addEventListener('change', e => {
   const t = e.target
   if (t.id === 'msel') { SEL.m = t.value; draw(); return }
   if (t.id === 'dqsel') { SEL.dq = t.value; draw(); return }
+  if (t.id === 'bpsel') { SEL.bp = t.value; draw(); return }
+  if (t.id === 'bkall') { SEL.bkall = t.checked; draw(); return }
   if (t.closest('form[data-form=order]')) {
     if (t.name === 'lp') { readLines(); const l = OL[+t.dataset.i], p = S.products[t.value]; if (p && !l.price) l.price = p.price || 0; paintM() }
     else if (t.name === 'lq' || t.name === 'lr') { readLines(); paintM() }
@@ -779,6 +935,10 @@ const FORMS = {
   calendar: async (fd, f, b) => { const j = await call('calendar', { url: fd.get('url') }, '', b); if (j) { f.reset(); CAL = null; toast(`היומן מחובר: ${j.name || 'יומן'}, ${j.upcoming} אירועים בחודשיים הקרובים`); loadCal(true) } },
   depextra: async (fd, f, b) => { const j = await call('depextra', { q: f.dataset.q, mat: fd.get('mat'), big: fd.get('big') === '1', n: fd.get('n'), note: fd.get('note') }, 'נוסף', b); if (j) loadDep(false, true) },
   depcfg: async (fd, f, b) => { const j = await call('depcfg', { ...Object.fromEntries(['start', 'price', 'fee', 'feeUnder', 'dueDay', 'annualDue', 'deposit', 'crate', 'email'].map(k => [k, fd.get(k)])), co: Object.fromEntries(['name', 'hp', 'addr', 'contact', 'mail', 'phone', 'signer'].map(k => [k, fd.get('co_' + k)])) }, 'ההגדרות נשמרו', b); if (j) loadDep(false, true) },
+  mailskip: async (fd, f, b) => { const j = await call('mailskip', { id: f.dataset.id, why: fd.get('why'), note: fd.get('note') }, 'סומן', b); if (j) { closeM(); loadBooks(false, true) } },
+  acctitem: async (fd, f, b) => { const j = await call('acctitem', { text: fd.get('text'), amount: fd.get('amount') }, 'נרשם', b); if (j) { closeM(); loadBooks(false, true) } },
+  gmail: async (fd, f, b) => { const j = await call('gmail', { user: fd.get('user'), pass: fd.get('pass') }, 'התיבה מחוברת', b); if (j) { f.reset(); BK = null } },
+  acctcfg: async (fd, f, b) => { const j = await call('acctcfg', { to: fd.get('to'), morning: fd.get('morning'), autoFrom: fd.get('autoFrom') }, 'נשמר', b); if (j) BK = null },
   password: async (fd, f, b) => { try { b.setAttribute('aria-busy', 'true'); const j = await api('password', { old: fd.get('old'), password: fd.get('password') }); setTok(j.token); f.reset(); toast('הסיסמה הוחלפה') } catch (e) { toast(e.msg || 'לא הוחלפה') } finally { b.removeAttribute('aria-busy') } },
 }
 document.addEventListener('submit', e => {
@@ -787,7 +947,7 @@ document.addEventListener('submit', e => {
 })
 // the money page's derived numbers wait for data from Morning; refresh them when F changes
 const _loadFin = loadFin
-function onHash() { const h = location.hash.slice(1); view = TABS.some(([k]) => k === h) ? h : 'home'; draw(); if (S && ME().finance && S.morning.configured && !F && !FBUSY && view !== 'stock' && view !== 'settings') _loadFin(false); if (S && ME().finance && view === 'deposit' && !DEPBUSY) loadDep(false, !!DEP) }
+function onHash() { const h = location.hash.slice(1); view = TABS.some(([k]) => k === h) ? h : 'home'; draw(); if (S && ME().finance && S.morning.configured && !F && !FBUSY && view !== 'stock' && view !== 'settings') _loadFin(false); if (S && ME().finance && view === 'deposit' && !DEPBUSY) loadDep(false, !!DEP); if (S && ME().finance && S.morning.configured && view === 'books' && !BKBUSY) loadBooks(false, !!BK) }
 window.addEventListener('hashchange', onHash)
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && M.length) closeM() })
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('/manage/sw.js', { scope: '/manage/' }).catch(() => {})

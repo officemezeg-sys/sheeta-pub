@@ -4,8 +4,9 @@
 [functions]
   directory = "netlify/functions"
   node_bundler = "esbuild"
-  # web-push is CommonJS; ship it as a real package instead of bundling it into the ESM function
-  external_node_modules = ["web-push"]
+  # web-push is CommonJS; ship it as a real package instead of bundling it into the ESM function.
+  # imapflow and nodemailer (the office mailbox, for the accountant report) load only when needed, so they ship as packages too.
+  external_node_modules = ["web-push", "imapflow", "nodemailer"]
 
 [[headers]]
   for = "/*"

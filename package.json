@@ -6,6 +6,8 @@
   "dependencies": {
     "@netlify/blobs": "^11.1.12",
     "fflate": "^0.8.2",
+    "imapflow": "^2.12.2",
+    "nodemailer": "^10.6.5",
     "web-push": "^3.6.7"
   }
 }

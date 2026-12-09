@@ -5,6 +5,8 @@ import { getStore } from '@netlify/blobs'
 import crypto from 'node:crypto'
 import { payByRole, useStore as usePubStore } from './api.mjs'
 import { detect, count as depositCount, cfgOf, dueItems, quarterlyXlsx, annualXlsx, qRange, MATS } from '../lib/deposit.mjs'
+import { matchMail, ACCT_DOC, paidWithoutInvoice } from '../lib/books.mjs'
+import { scanMail, mailFiles, sendMails, testMail, mailError } from '../lib/mail.mjs'
 
 const TZ = 'Asia/Jerusalem'
 const MORNING = 'https://api.greeninvoice.co.il/api/v1'
@@ -225,6 +227,7 @@ function normDoc(d, kegL) {
     opened: Number(d.amountOpened || 0), remarks: String(d.remarks || ''), description: String(d.description || ''),
     liters: r2(kegLiters + packLiters + barrelLiters), kegLiters: r2(kegLiters), packLiters: r2(packLiters), barrelLiters: r2(barrelLiters),
     beerExVat: r2(beerExVat), beerUnknown: unknown.join(' · '), beerNote: [...new Set(notes)].join(', '), packs,
+    created: Number(d.creationDate || 0) * 1000, pdf: (d.url && (d.url.origin || d.url.he)) || '',
   }
 }
 function normExpense(e) {
@@ -237,9 +240,20 @@ function normExpense(e) {
     category: (e.accountingClassification && e.accountingClassification.title) || 'ללא סיווג', docType: Number(e.documentType), number: String(e.number ?? ''),
     exVat: credit * Number(e.businessAmountExcludeVat ?? e.amountExcludeVat ?? 0), vat: credit * Number(e.businessVat ?? e.vat ?? 0),
     deductibleVat: credit * Number(e.deductibleVat ?? e.vat ?? 0), total: credit * Number(e.businessAmount ?? e.amountLocal ?? e.amount ?? 0),
+    created: Number(e.creationDate || 0) * 1000, file: String(e.url || ''),
   }
 }
-const CACHE_V = 2 // 2: income documents keep their can and bottle lines (packs)
+// An expense waiting in Morning's drafts (came by mail and was not approved yet).
+function normDraft(x) {
+  const e = x.expense || {}, date = String(e.date || '').slice(0, 10)
+  return {
+    id: String(x.id), created: Number(x.creationDate || 0) * 1000, date, reportMonth: String(e.reportingDate || '').slice(0, 7),
+    supplier: String((e.supplier && e.supplier.name) || '').replace(/\s+/g, ' ').trim(), number: String(e.number ?? ''), docType: Number(e.documentType || 0),
+    category: (e.accountingClassification && e.accountingClassification.title) || '', total: Number(e.amount || 0), vat: Number(e.vat || 0),
+    empty: !!x.hasDefaultValues || !(Number(e.amount) > 0), file: String(x.url || ''),
+  }
+}
+const CACHE_V = 3 // 2: income documents keep their can and bottle lines (packs). 3: creation time and file links, for the accountant report
 async function morningCache(force) {
   const cache = await read('cache/morning')
   let m = cache
@@ -413,8 +427,8 @@ async function calendar(sess, url) {
 
 /* ---------- business data ---------- */
 async function state(sess) {
-  const keys = ['users', 'customers', 'suppliers', 'products', 'orders', 'stock', 'settings', 'sys/morning', 'delivery', 'runs', 'kegs', 'sys/calendar', 'deposit']
-  const [users, customers, suppliers, products, orders, stock, settings, mcfg, delivery, runs, kegs, calc, dep] = (await Promise.all(keys.map(read))).map(x => x || {})
+  const keys = ['users', 'customers', 'suppliers', 'products', 'orders', 'stock', 'settings', 'sys/morning', 'delivery', 'runs', 'kegs', 'sys/calendar', 'deposit', 'sys/gmail', 'acct']
+  const [users, customers, suppliers, products, orders, stock, settings, mcfg, delivery, runs, kegs, calc, dep, gm, acct] = (await Promise.all(keys.map(read))).map(x => x || {})
   return {
     me: sess, now: Date.now(), today: todayIL(),
     users: sess.role === 'owner' ? Object.entries(users).map(([id, u]) => pubUser(id, u)) : [],
@@ -424,6 +438,8 @@ async function state(sess) {
     morning: { configured: !!(mcfg.id && mcfg.secret), id: mcfg.id ? String(mcfg.id).slice(0, 6) + '…' : '' },
     calendar: { configured: !!(calc.url), name: calc.name || '' },
     deposit: sess.finance ? { due: dueItems(dep, todayIL()), cfg: cfgOf(dep) } : null,
+    gmail: { configured: !!(gm.user && gm.pass), user: gm.user || '' },
+    acct: sess.finance ? acctCfgOf(acct) : null,
   }
 }
 const ORDER_ST = ['received', 'reserved', 'ready', 'scheduled', 'delivered', 'cancelled']
@@ -669,6 +685,161 @@ async function depCfg(sess, b) {
   await mutate('deposit', d => ({ ...d, cfg: c }))
 }
 
+/* ---------- the report for the accountant: mailbox → Morning → accountant, with nothing left out ---------- */
+// The mailbox is office.mezeg on Gmail, reached with an app password the owner pastes in the settings (kept on the server only).
+// What was sent to the accountant is recorded in "acct": by the app itself, or marked by hand.
+const ACCT = 'acct'
+const emailOk = s => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(s || ''))
+const dIL = s => (s ? s.slice(8, 10) + '.' + s.slice(5, 7) + '.' + s.slice(0, 4) : '')
+const nis = new Intl.NumberFormat('he-IL', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+const acctCfgOf = a => { const c = (a && a.cfg) || {}; return { to: c.to || '', morning: c.morning || '', autoFrom: c.autoFrom || '' } }
+async function mailCfg() { const g = await read('sys/gmail'); return g && g.user && g.pass ? g : null }
+const MAIL_TTL = 10 * 60e3
+async function mailScan(g, cfg, force) {
+  const c = await read('cache/mail')
+  if (!force && c && c.user === g.user && c.morning === cfg.morning && Date.now() - c.at < MAIL_TTL) return c
+  const mails = await scanMail(g, { since: dAdd(START, -1), morning: cfg.morning })
+  const out = { at: Date.now(), user: g.user, morning: cfg.morning, mails }
+  await store().setJSON('cache/mail', out)
+  return out
+}
+async function books(sess, url) {
+  finGuard(sess)
+  const force = url.searchParams.get('force') === '1'
+  const [acct, g, mcfg] = await Promise.all([read(ACCT), mailCfg(), read('sys/morning')])
+  if (!mcfg || !mcfg.id) bad('מורנינג עוד לא מחובר. מזינים מפתח API בהגדרות', 412)
+  const A = acct || {}, cfg = acctCfgOf(A)
+  let draftsError = '', mailError_ = '', mailAt = 0
+  await morningToken(false)
+  const [m, drafts, mc] = await Promise.all([
+    morningCache(force),
+    morningAll('/expenses/drafts/search', {}).then(x => x.filter(d => d && d.active !== false && Number(d.status) !== 100).map(normDraft)).catch(e => { draftsError = (e && e.message) || 'הטיוטות לא נטענו'; return [] }),
+    g ? mailScan(g, cfg, force).catch(e => { console.error('mail scan', e); mailError_ = mailError(e); return null }) : Promise.resolve(null),
+  ])
+  let mails = []
+  if (mc) {
+    mailAt = mc.at
+    const items = [...drafts.map(d => ({ key: 'r:' + d.id, created: d.created })), ...m.expenses.map(e => ({ key: 'e:' + e.id, created: e.created }))]
+    const all = mc.mails.map(x => ({ ...x, files: x.files || [] }))
+    const { byMail } = matchMail(all, items, A.fwd || {})
+    mails = all.filter(x => !x.toMorning).map(x => ({
+      id: x.id, at: x.at, subject: x.subject, from: x.from, fromName: x.fromName, invoice: !!x.invoice,
+      files: x.files.map(f => ({ name: f.name, size: f.size })), items: byMail[x.id] || [], forwardedAt: x.forwardedAt || [],
+      skip: (A.skip || {})[x.id] || null, appFwd: (A.fwd || {})[x.id] || null,
+    })).sort((a, b) => b.at - a.at)
+  }
+  return {
+    at: m.at, today: todayIL(), start: START, cfg,
+    gmail: { configured: !!g, user: g ? g.user : '', error: mailError_, at: mailAt },
+    docs: m.income, expenses: m.expenses, drafts, draftsError, mails,
+    sent: A.sent || {}, items: A.items || {}, deals: paidWithoutInvoice(m.income).map(x => ({ id: x.deal.id, number: x.deal.number, client: x.deal.client, date: x.deal.date, total: x.deal.total, receipts: x.receipts.map(r => ({ id: r.id, number: r.number, date: r.date, total: r.total })) })),
+  }
+}
+// A Morning file (document PDF or expense file) as bytes. Morning answers with the file itself, or with a page when the link expired.
+async function fetchFile(link) {
+  let r
+  try { r = await _fetch(link, { redirect: 'follow' }) } catch (e) { throw new Error('אין גישה לקובץ במורנינג') }
+  if (!r.ok) throw new Error('הקובץ לא ירד ממורנינג (' + r.status + ')')
+  const buf = Buffer.from(await r.arrayBuffer()), ct = String(r.headers.get('content-type') || '').split(';')[0].trim().toLowerCase()
+  const type = buf.subarray(0, 4).toString('latin1') === '%PDF' ? 'application/pdf' : buf[0] === 0x89 && buf[1] === 0x50 ? 'image/png' : buf[0] === 0xff && buf[1] === 0xd8 ? 'image/jpeg' : /^image\//.test(ct) ? ct : ''
+  if (!type) throw new Error('מורנינג החזיר דף ולא קובץ')
+  if (buf.length > 15e6) throw new Error('הקובץ גדול מדי למייל')
+  return { buf, type, ext: { 'application/pdf': 'pdf', 'image/png': 'png', 'image/jpeg': 'jpg' }[type] || type.split('/')[1] || 'pdf' }
+}
+const keyOk = k => /^[de]:[A-Za-z0-9_-]{6,60}$/.test(String(k || ''))
+async function acctSend(sess, b) {
+  finGuard(sess)
+  const keys = [...new Set((Array.isArray(b.keys) ? b.keys : []).map(k => clean(k, 70)).filter(keyOk))].slice(0, 3)
+  if (!keys.length) bad('אין מה לשלוח')
+  const [acct, g] = await Promise.all([read(ACCT), mailCfg()])
+  const cfg = acctCfgOf(acct)
+  if (!g) bad('תיבת המייל עוד לא מחוברת. מחברים אותה בהגדרות', 412)
+  if (!emailOk(cfg.to)) bad('עוד לא הוזנה כתובת המייל של רואה החשבון. מזינים אותה בהגדרות', 412)
+  let m = await morningCache(false), fresh = false
+  const find = k => (k[0] === 'd' ? m.income.find(d => 'd:' + d.id === k) : m.expenses.find(e => 'e:' + e.id === k))
+  if (keys.some(k => !find(k))) { m = await morningCache(true); fresh = true }
+  const mails = [], meta = []
+  for (const k of keys) {
+    let it = find(k); if (!it) { meta.push({ k, why: 'המסמך לא נמצא במורנינג' }); continue }
+    const inc = k[0] === 'd'
+    let file = null, why = ''
+    for (let i = 0; i < 2 && !file; i++) {
+      const link = inc ? it.pdf : it.file
+      if (!link) { why = 'אין קובץ במורנינג'; break }
+      try { file = await fetchFile(link) } catch (e) { why = e.message }
+      if (!file && !fresh) { m = await morningCache(true); fresh = true; it = find(k) || it } else if (!file) break
+    }
+    if (!file) { meta.push({ k, why }); continue }
+    const name = inc ? `${it.typeName} ${it.number}` : `הוצאה ${it.supplier}${it.number ? ' ' + it.number : ''}`
+    const lines = inc
+      ? [`מסמך הכנסה: ${it.typeName} ${it.number}`, `לקוח: ${it.client}`, `תאריך: ${dIL(it.date)}`, `סכום: ${nis.format(Math.abs(+it.total))} ₪ (מתוכו מע״מ ${nis.format(Math.abs(+it.vat))} ₪)`]
+      : [`מסמך הוצאה מספק: ${it.supplier}`, it.number ? `מספר מסמך: ${it.number}` : '', `תאריך: ${dIL(it.date)} · תקופת דיווח: ${it.reportMonth || it.month}`, `סוג: ${it.category}`, `סכום: ${nis.format(Math.abs(+it.total))} ₪ (מתוכו מע״מ ${nis.format(Math.abs(+it.vat))} ₪)`]
+    mails.push({ to: cfg.to, subject: `${name} · ${dIL(it.date)}`, text: lines.filter(Boolean).join('\n') + '\n\nנשלח מאפליקציית הניהול של שיטה ומזג (בלנד קראפט).', attachments: [{ filename: `${name}.${file.ext}`.replace(/[\\/:*?"<>|]/g, ' '), content: file.buf, contentType: file.type }] })
+    meta.push({ k, i: mails.length - 1 })
+  }
+  const res = mails.length ? await sendMails(g, mails) : []
+  const sent = [], failed = []
+  for (const x of meta) { if (x.i == null) failed.push({ k: x.k, why: x.why }); else if (res[x.i] && res[x.i].ok) sent.push({ k: x.k, id: res[x.i].id }); else failed.push({ k: x.k, why: (res[x.i] && res[x.i].why) || 'לא נשלח' }) }
+  if (sent.length) await mutate(ACCT, d => { d.sent = d.sent || {}; for (const s of sent) d.sent[s.k] = { at: Date.now(), by: sess.name, how: 'app', to: cfg.to, msg: clean(s.id, 200) }; return d })
+  return { sent: sent.map(s => s.k), failed }
+}
+async function acctMark(sess, b) {
+  finGuard(sess)
+  const k = clean(b.key, 70); if (!keyOk(k)) bad('מסמך לא תקין')
+  await mutate(ACCT, d => { d.sent = d.sent || {}; if (b.undo) { if (!d.sent[k]) return undefined; delete d.sent[k] } else d.sent[k] = { at: Date.now(), by: sess.name, how: 'manual', note: clean(b.note, 80) }; return d })
+}
+const mailIdOk = id => /^[A-Za-z0-9_-]{1,40}$/.test(String(id || ''))
+async function mailFwd(sess, b) {
+  finGuard(sess)
+  const id = clean(b.id, 40); if (!mailIdOk(id)) bad('מייל לא תקין')
+  const [acct, g, c] = await Promise.all([read(ACCT), mailCfg(), read('cache/mail')])
+  const cfg = acctCfgOf(acct)
+  if (!g) bad('תיבת המייל עוד לא מחוברת', 412)
+  if (!emailOk(cfg.morning)) bad('עוד לא הוזנה כתובת ההוצאות של מורנינג. מזינים אותה בהגדרות', 412)
+  const mm = c && (c.mails || []).find(x => x.id === id)
+  if (!mm) bad('המייל לא נמצא. מרעננים את הדוח ומנסים שוב', 404)
+  if (!(mm.files || []).length) bad('אין במייל הזה קבצים להעביר')
+  let files
+  try { files = await mailFiles(g, mm.uid, mm.files) } catch (e) { bad(mailError(e), 502) }
+  if (!files.length) bad('הקבצים לא ירדו מהמייל')
+  const [r] = await sendMails(g, [{ to: cfg.morning, subject: 'Fwd: ' + (mm.subject || 'חשבונית'), text: `הועבר מאפליקציית הניהול.\nמאת: ${mm.fromName ? mm.fromName + ' ' : ''}<${mm.from}>\nהתקבל: ${new Date(mm.at).toLocaleString('he-IL', { timeZone: TZ })}`, attachments: files }])
+  if (!r || !r.ok) bad((r && r.why) || 'לא נשלח', 502)
+  await mutate(ACCT, d => { d.fwd = d.fwd || {}; d.fwd[id] = { at: Date.now(), by: sess.name }; return d })
+  return { files: files.length }
+}
+const SKIP_WHY = { not: 'לא חשבונית', dup: 'כפילות, או נמחק במכוון', manual: 'הוזן במורנינג ידנית', other: 'אחר' }
+async function mailSkip(sess, b) {
+  finGuard(sess)
+  const id = clean(b.id, 40); if (!mailIdOk(id)) bad('מייל לא תקין')
+  const why = SKIP_WHY[b.why] ? b.why : 'not'
+  await mutate(ACCT, d => { d.skip = d.skip || {}; if (b.undo) { if (!d.skip[id]) return undefined; delete d.skip[id] } else d.skip[id] = { why, note: clean(b.note, 80), by: sess.name, at: Date.now() }; return d })
+}
+// Things known to be missing that no system can see, such as a supplier invoice that never arrived.
+async function acctItem(sess, b) {
+  finGuard(sess)
+  if (b.id) { const id = clean(b.id, 20); await mutate(ACCT, d => { if (!(d.items || {})[id]) return undefined; delete d.items[id]; return d }); return }
+  const text = clean(b.text, 200); if (!text) bad('מה חסר?')
+  await mutate(ACCT, d => { d.items = d.items || {}; d.items['i' + rid()] = { text, amount: num(b.amount, 0, 1e8), at: todayIL(), by: sess.name }; return d })
+}
+async function acctCfg(sess, b) {
+  const to = clean(b.to, 120), morning = clean(b.morning, 120), autoFrom = clean(b.autoFrom, 10)
+  if (to && !emailOk(to)) bad('כתובת המייל של רואה החשבון לא תקינה')
+  if (morning && !emailOk(morning)) bad('כתובת ההוצאות של מורנינג לא תקינה')
+  if (autoFrom && !dOK(autoFrom)) bad('תאריך לא תקין')
+  await mutate(ACCT, d => ({ ...d, cfg: { to, morning, autoFrom } }))
+  await store().delete('cache/mail').catch(() => {})
+}
+async function saveGmail(sess, b) {
+  if (b.clear) { await store().delete('sys/gmail').catch(() => {}); await store().delete('cache/mail').catch(() => {}); return { ok: true } }
+  const user = clean(b.user, 120).toLowerCase(), pass = String(b.pass || '').replace(/\s+/g, '')
+  if (!emailOk(user)) bad('צריך כתובת Gmail מלאה')
+  if (pass.length < 12 || pass.length > 40) bad('סיסמת האפליקציה של Google היא 16 אותיות')
+  try { await testMail({ user, pass }) } catch (e) { bad(mailError(e), 400) }
+  await store().setJSON('sys/gmail', { user, pass, at: Date.now() })
+  await store().delete('cache/mail').catch(() => {})
+  return { ok: true, user }
+}
+
 const ROUTES = {
   sync: { owner: false, fn: syncMorning },
   customer: { fn: saveCustomer }, supplier: { fn: saveSupplier }, product: { fn: saveProduct },
@@ -680,6 +851,8 @@ const ROUTES = {
   settings: { owner: true, fn: saveSettings },
   calendar: { owner: true, fn: saveCalendar },
   depsent: { fn: depSent }, depextra: { fn: depExtra }, depextradel: { fn: depExtraDel }, depskip: { fn: depSkip }, depcfg: { owner: true, fn: depCfg },
+  acctsend: { fn: acctSend }, acctmark: { fn: acctMark }, mailfwd: { fn: mailFwd }, mailskip: { fn: mailSkip }, acctitem: { fn: acctItem },
+  acctcfg: { owner: true, fn: acctCfg }, gmail: { owner: true, fn: saveGmail },
   user: { owner: true, fn: saveUser },
   password: { fn: myPassword },
 }
@@ -698,6 +871,7 @@ export default async (req, context) => {
     if (req.method === 'GET' && path === 'finance') return json(await finance(sess, url))
     if (req.method === 'GET' && path === 'calendar') return json(await calendar(sess, url))
     if (req.method === 'GET' && path === 'deposit') return json(await deposit(sess, url))
+    if (req.method === 'GET' && path === 'books') return json(await books(sess, url))
     if (req.method === 'GET' && path === 'depositfile') return await depositFile(sess, url)
     const r = ROUTES[path]
     if (req.method !== 'POST' || !r) return json({ error: 'לא נמצא' }, 404)
