@@ -166,6 +166,7 @@ async function state(sess, url) {
   const employer = empl.name ? { name: empl.name, addr: empl.addr || '', phone: empl.phone || '', tik: empl.tik || '' } : null
   const f101tpl = f101m.at ? { name: f101m.name, size: f101m.size, at: f101m.at } : null
   const shifts = {}; docs.slice(fixed.length, fixed.length + shM.length).forEach(d => Object.assign(shifts, d || {}))
+  markLead(shifts, cfg)
   const time = {}
   for (const d of docs.slice(fixed.length + shM.length, fixed.length + shM.length + tM.length)) for (const [eid, ps] of Object.entries(d || {})) time[eid] = Object.assign(time[eid] || {}, ps)
   const till = {}; docs.slice(fixed.length + shM.length + tM.length).forEach(d => Object.assign(till, d || {}))
@@ -188,7 +189,7 @@ async function state(sess, url) {
   const myPay = pay[sess.eid] ? { type: pay[sess.eid].type, rate: pay[sess.eid].rate, salary: pay[sess.eid].salary, travel: pay[sess.eid].travel } : null
   // A shift lead sees only the till reports they may still fill in: today and yesterday.
   const myTill = {}
-  if (isLead(staff[sess.eid])) { const bd = bizDay(now); for (const ds of [bd, addDays(bd, -1)]) if (till[ds]) myTill[ds] = till[ds] }
+  { const bd = bizDay(now); for (const ds of [bd, addDays(bd, -1)]) if (till[ds] && leadOn(staff[sess.eid], sess.eid, shifts, ds)) myTill[ds] = till[ds] }
   return {
     me, cfg, staff: pub, shifts, log, mgrName: mgr.name, now, till: myTill, mydocs: myDocs(edocs[sess.eid]), f101tpl, employer,
     time: { [sess.eid]: time[sess.eid] || {} }, reqs: { [sess.eid]: reqs[sess.eid] || {} }, pay: myPay ? { [sess.eid]: myPay } : {},
@@ -301,14 +302,22 @@ const DEFAULT_TPL = [
   { id: 'fri-bar', dow: 5, start: '11:30', end: '15:30', role: 'בר', need: 1 },
   { id: 'fri-kitchen', dow: 5, start: '11:30', end: '15:30', role: 'מטבח', need: 1 },
   { id: 'fri-lead', dow: 5, start: '11:30', end: '15:30', role: 'אחראי משמרת', need: 1 },
-  { id: 'wed-bar', dow: 3, start: '19:00', end: '00:00', role: 'בר', need: 1, from: '2027-01-01' },
+  { id: 'wed-bar', dow: 3, start: '19:00', end: '00:00', role: 'בר', need: 1, from: '2027-01-01', lead: true },
   { id: 'wed-kitchen', dow: 3, start: '19:00', end: '00:00', role: 'מטבח', need: 1, from: '2027-01-01' },
 ]
 // Rows added to the template after launch. A template the manager already saved gets each batch once
 // (cfg.tplv records which), so a row he later removes does not come back.
-const TPL_ADDS = [{ v: 2, ids: ['wed-bar', 'wed-kitchen'] }]
+// A batch with set changes fields of rows that are already there (v3: Wednesday's bartender is also the shift lead, Ben 9.12.2026).
+const TPL_ADDS = [{ v: 2, ids: ['wed-bar', 'wed-kitchen'] }, { v: 3, ids: [], set: { 'wed-bar': { lead: true } } }]
 const TPL_V = TPL_ADDS[TPL_ADDS.length - 1].v
 const tplOf = cfg => (cfg && Array.isArray(cfg.tpl) ? cfg.tpl : DEFAULT_TPL)
+// A fixed shift marked lead: whoever works it is also that day's shift lead (closes the till), without the role.
+// Read from the template, so changing the mark there applies to shifts already open too.
+const leadIds = cfg => new Set(tplOf(cfg).filter(t => t.lead).map(t => t.id))
+const markLead = (shifts, cfg) => { const ids = leadIds(cfg); for (const s of Object.values(shifts)) if (s) { if (s.tk && ids.has(s.tk)) s.lead = true; else delete s.lead } }
+const onShift = (s, eid) => (s.staff || []).includes(eid) || !!(s.self || {})[eid]
+// Is eid the shift lead for business day ds: by role, or by working a lead shift that starts that day.
+const leadOn = (e, eid, shifts, ds) => isLead(e) || (!!e && e.active !== false && Object.values(shifts).some(s => s && s.lead && s.date === ds && onShift(s, eid)))
 // Returns the ids of rows that were just added, so roll fills their dates even inside the horizon it already covered.
 async function migrateTpl() {
   const cfg = (await read('cfg')) || {}
@@ -324,6 +333,7 @@ async function migrateTpl() {
       const rows = DEFAULT_TPL.filter(t => due.includes(t.id) && !have.has(t.id))
       d.tpl = [...d.tpl, ...rows.map(t => ({ ...t }))]
       added = rows.map(t => t.id)
+      for (const a of TPL_ADDS) if (a.v > v && a.set) for (const t of d.tpl) if (a.set[t.id]) Object.assign(t, a.set[t.id])
     } else added = due
     d.tplv = TPL_V
     return d
@@ -370,6 +380,7 @@ async function saveTpl(sess, b) {
     id: clean(t.id, 20) || rid(), dow: Math.max(0, Math.min(6, Math.round(+t.dow))), start: tOK(t.start) ? t.start : '', end: tOK(t.end) ? t.end : '',
     role: clean(t.role, 40), need: Math.max(1, Math.min(30, Math.round(+t.need || 1))),
     ...(dOK(t.from) ? { from: t.from } : {}),
+    ...(t.lead ? { lead: true } : {}),
   }))
   if (list.some(t => !t.start || !t.end || !t.role)) bad('בכל שורה צריך יום, שעות ותפקיד')
   await mutate('cfg', d => ({ ...d, tpl: list, tplv: TPL_V }))
@@ -631,8 +642,10 @@ async function saveTill(sess, b) {
   if (ds > bd) bad('אי אפשר לסגור קופה ליום שעוד לא התחיל')
   const staff = (await read('staff')) || {}
   if (sess.r === 'emp') {
-    if (!isLead(staff[sess.eid])) bad('את סגירת הקופה מזינים אחראי המשמרת או המנהל', 403)
     if (ds !== bd && ds !== addDays(bd, -1)) bad('אפשר להזין רק את היום או את אתמול. ימים קודמים מזין המנהל', 403)
+    let ok = isLead(staff[sess.eid])
+    if (!ok) { const [cfg, sh] = await Promise.all([read('cfg'), read('shifts/' + ds.slice(0, 7))]); const d = sh || {}; markLead(d, cfg); ok = leadOn(staff[sess.eid], sess.eid, d, ds) }
+    if (!ok) bad('את סגירת הקופה מזינים אחראי המשמרת או המנהל', 403)
   }
   const guests = Math.max(0, Math.min(5000, Math.round(+b.guests || 0))), total = num(b.total) || 0
   if (!total) bad('חסר סכום הקופה')
