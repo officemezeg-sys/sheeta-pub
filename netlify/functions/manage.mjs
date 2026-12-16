@@ -6,7 +6,7 @@ import crypto from 'node:crypto'
 import { payByRole, pubSales, notify, useStore as usePubStore } from './api.mjs'
 import { detect, count as depositCount, cfgOf, dueItems, quarterlyXlsx, annualXlsx, qRange, MATS } from '../lib/deposit.mjs'
 import { matchMail, ACCT_DOC, paidWithoutInvoice } from '../lib/books.mjs'
-import { matchCharges, normTx } from '../lib/bank.mjs'
+import { matchCharges, normTx, matchIncome } from '../lib/bank.mjs'
 import { scanMail, mailFiles, sendMails, testMail, mailError, sentReport, msgKey } from '../lib/mail.mjs'
 
 const TZ = 'Asia/Jerusalem'
@@ -297,10 +297,22 @@ async function gw(path, biz) {
     return j
   }
 }
+// Until Morning lets the API key into its gateway (it answers 403), the transactions come in through bankFeed below.
+const obOf = (tx, accounts, src) => ({ at: Date.now(), src, tx: tx.map(r => ({ ...normTx(r), inTx: Number(r.amount) > 0 ? { id: String(r.id), amount: +r.amount, src: r.source === 'bank' ? 'bank' : 'ccard', date: String(r.transactionDate || r.valueDate || '').slice(0, 10), name: String(r.debtorName || r.name || r.creditorName || '').replace(/\s+/g, ' ').trim(), desc: String(r.description || '').replace(/\s+/g, ' ').trim() } : null })), accounts })
 async function obCache(force, biz) {
   const c = await read('cache/bank')
   if (!force && c && c.biz === biz && Date.now() - c.at < 30 * 60e3) return c
   if (!biz) bad('לא ידוע מזהה העסק במורנינג, ולכן אי אפשר לקרוא את הבנק והכרטיס', 502)
+  try { return await obLive(biz) } catch (e) {
+    if (!(e instanceof HttpError && e.status === 403)) throw e
+    const f = await read('bank/feed')
+    if (!f || !Array.isArray(f.tx) || !f.tx.length) throw e
+    const out = { ...obOf(f.tx, f.accounts || [], 'feed'), at: f.at, biz }
+    await store().setJSON('cache/bank', out)
+    return out
+  }
+}
+async function obLive(biz) {
   const to = dAdd(todayIL(), 40), tx = []
   for (let from = 0; from < 3000; from += 100) {
     const j = await gw(`/open-banking/v2/transactions?valueDateFrom=${OB_FROM}&valueDateTo=${to}&size=100&from=${from}`, biz)
@@ -317,7 +329,7 @@ async function obCache(force, biz) {
         balance: r.type === 'bank' ? bal('closingBooked') ?? bal('expected') : bal('interimBooked'), chargeDay: +d.debitDate || 0, valid: c.status === 'valid', until: +c.validUntil || 0 })
     }
   } catch (e) { console.error('ob consents', e) }
-  const out = { at: Date.now(), biz, tx: tx.map(r => ({ ...normTx(r), inTx: Number(r.amount) > 0 ? { id: String(r.id), amount: +r.amount, src: r.source === 'bank' ? 'bank' : 'ccard', date: String(r.transactionDate || r.valueDate || '').slice(0, 10), name: String(r.debtorName || r.name || r.creditorName || '').replace(/\s+/g, ' ').trim(), desc: String(r.description || '').replace(/\s+/g, ' ').trim() } : null })), accounts }
+  const out = { ...obOf(tx, accounts, 'live'), biz }
   await store().setJSON('cache/bank', out)
   return out
 }
@@ -331,6 +343,15 @@ export function bankOf(ob, m, drafts, skip = {}) {
     st: skip[r.t.id] ? 'skip' : r.st, why: skip[r.t.id] ? skip[r.t.id].why : r.why || '', note: skip[r.t.id] ? skip[r.t.id].note || '' : '', docs: r.docs.map(d => ({ key: d.key, supplier: d.supplier, number: d.number, total: d.total })) })
   return { at: ob.at, accounts: ob.accounts, rows: [...O.rows.map(row('out')), ...I.rows.filter(r => r.st !== 'nodoc').map(row('in'))].sort((a, b) => (a.date < b.date ? 1 : -1)) }
 }
+// Income is the money that reached the bank (Ben, 16.12.2026). Each deposit is matched to our invoices in Morning;
+// what is not matched waits for Ben's answer (fin/incdec).
+export function incomeOf(ob, m, dec = {}, vatRate = 18) {
+  const ins = ob.tx.map(t => t.inTx).filter(t => t && t.src === 'bank') // a credit on the card is a refund, not income
+  const docs = m.income.filter(d => [300, 305, 320].includes(+d.type) && ![3, 4].includes(+d.status)).map(d => ({ key: 'd:' + d.id, id: d.id, type: +d.type, number: d.number, date: d.date, client: d.client, total: Math.abs(+d.total), exVat: Math.abs(+d.exVat) }))
+  const R = matchIncome(ins, docs, dec, (+vatRate || 18) / 100)
+  return { at: ob.at, src: ob.src || 'live', rows: R.rows.map(r => ({ id: r.t.id, date: r.t.date, name: r.t.name, desc: r.t.desc, amount: r.t.amount, st: r.st, auto: r.auto || '', why: r.why, note: r.note || '',
+    exVat: r.exVat, withheld: r.withheld, counted: r.counted, docs: r.docs.map(d => ({ id: d.id, type: d.type, number: d.number, client: d.client, total: d.total })) })) }
+}
 async function finance(sess, url) {
   if (!sess.finance) bad('אין לך הרשאה לכספים', 403)
   const m = await morningCache(url.searchParams.get('force') === '1')
@@ -341,9 +362,12 @@ async function finance(sess, url) {
     payroll = out.rows
   } catch (e) { payrollError = 'השכר מאפליקציית הפאב לא נטען' ; console.error('payroll', e) }
   const [manual, liters, rates, settings] = await Promise.all(['fin/manual', 'fin/liters', 'fin/rates', 'settings'].map(read))
-  let accounts = null
-  try { accounts = (await obCache(false, m.biz)).accounts } catch (e) { console.error('finance bank', e) }
-  return { at: m.at, income: m.income, expenses: m.expenses, payroll, payrollError, manual: manual || {}, liters: liters || {}, rates: rates || {}, settings: settings || {}, accounts }
+  let accounts = null, bankInc = null, bankIncError = ''
+  try {
+    const ob = await obCache(false, m.biz); accounts = ob.src === 'live' ? ob.accounts : null
+    bankInc = incomeOf(ob, m, (await read('fin/incdec')) || {}, (settings || {}).vatRate)
+  } catch (e) { console.error('finance bank', e); bankIncError = (e && e.message) || 'הבנק לא נטען' }
+  return { at: m.at, income: m.income, expenses: m.expenses, payroll, payrollError, manual: manual || {}, liters: liters || {}, rates: rates || {}, settings: settings || {}, accounts, bankInc, bankIncError }
 }
 async function syncMorning() {
   await morningToken(false)
@@ -778,8 +802,8 @@ async function gather(force) {
     g ? mailScan(g, cfg, force).catch(e => { console.error('mail scan', e); mailErr = mailError(e); return null }) : Promise.resolve(null),
     (async () => { try { usePubStore(pubStore()); pub = await pubSales(START, todayIL()) } catch (e) { console.error('pub sales', e); pubError = 'מכירות הפאב לא נטענו מאפליקציית הפאב' } })(),
   ])
-  let bank = null, bankError = '', bankOff = ''
-  try { bank = bankOf(await obCache(force, m.biz), m, drafts, A.bankSkip || {}) } catch (e) { console.error('bank', e); if (e instanceof HttpError && e.status === 403) bankOff = e.message; else bankError = (e && e.message) || 'הבנק והכרטיס לא נטענו ממורנינג' }
+  let bank = null, bankError = '', bankOff = '', inc = null
+  try { const ob = await obCache(force, m.biz); bank = bankOf(ob, m, drafts, A.bankSkip || {}); const [dec, st] = await Promise.all([read('fin/incdec'), read('settings')]); inc = incomeOf(ob, m, dec || {}, (st || {}).vatRate) } catch (e) { console.error('bank', e); if (e instanceof HttpError && e.status === 403) bankOff = e.message; else bankError = (e && e.message) || 'הבנק והכרטיס לא נטענו ממורנינג' }
   let mails = []
   if (mc) {
     const items = [...drafts.map(d => ({ key: 'r:' + d.id, created: d.created, number: d.number, supplier: d.supplier, date: d.date })), ...m.expenses.map(e => ({ key: 'e:' + e.id, created: e.created, number: e.number, supplier: e.supplier, date: e.date }))]
@@ -791,7 +815,7 @@ async function gather(force) {
       skip: (A.skip || {})[x.id] || null, appFwd: (A.fwd || {})[x.id] || null,
     })).sort((a, b) => b.at - a.at)
   }
-  return { A, cfg, g, m, drafts, draftsError, mc, mails, mailErr, pub, pubError, bank, bankError, bankOff, auto: auto || {} }
+  return { A, cfg, g, m, drafts, draftsError, mc, mails, mailErr, pub, pubError, bank, bankError, bankOff, inc, auto: auto || {} }
 }
 const dealsOf = income => paidWithoutInvoice(income).map(x => ({ id: x.deal.id, number: x.deal.number, client: x.deal.client, date: x.deal.date, total: x.deal.total, receipts: x.receipts.map(r => ({ id: r.id, number: r.number, date: r.date, total: r.total })) }))
 async function books(sess, url) {
@@ -900,6 +924,36 @@ async function bankSkip(sess, b) {
   const why = BANK_WHY[b.why] ? BANK_WHY[b.why] : BANK_WHY.nodoc
   await mutate(ACCT, d => { d.bankSkip = d.bankSkip || {}; if (b.undo) { if (!d.bankSkip[id]) return undefined; delete d.bankSkip[id] } else d.bankSkip[id] = { why, note: clean(b.note, 80), by: sess.name, at: Date.now() }; return d })
 }
+// Ben's answer on a deposit: income or not (and he can change an automatic call the same way).
+async function incDecide(sess, b) {
+  finGuard(sess)
+  const id = clean(b.id, 80); if (!/^[A-Za-z0-9_-]{6,80}$/.test(id)) bad('תנועה לא תקינה')
+  await mutate('fin/incdec', d => { if (b.undo) { if (!d[id]) return undefined; delete d[id] } else d[id] = { inc: !!b.inc, note: clean(b.note, 80), by: sess.name, at: Date.now() }; return d })
+  await store().delete('cache/bank').catch(() => {})
+}
+// The bank and card transactions, sent by a scheduled Claude task that reads them through Morning's own connector,
+// while Morning's gateway refuses the API key. Signed with BANK_FEED_KEY (a Netlify environment variable). Rows are
+// Morning open banking transactions as they come; a new send replaces the rows of the dates it covers.
+export async function bankFeed(req) {
+  const key = String(process.env.BANK_FEED_KEY || ''), got = String(req.headers.get('x-feed-key') || '')
+  if (key.length < 24 || got.length !== key.length || !crypto.timingSafeEqual(Buffer.from(got), Buffer.from(key))) bad('אין הרשאה', 401)
+  const t = await req.text(); if (t.length > 3e6) bad('הבקשה גדולה מדי', 413)
+  let b; try { b = JSON.parse(t) } catch (e) { bad('JSON לא תקין') }
+  const rows = (Array.isArray(b.tx) ? b.tx : []).filter(r => r && r.id && Number.isFinite(Number(r.amount)) && /^\d{4}-\d{2}-\d{2}/.test(String(r.valueDate || r.date || '')))
+  const from = String(b.from || ''), to = String(b.to || '')
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) bad('חסרים from ו־to')
+  const keep = ['id', 'source', 'amount', 'resourceId', 'creditorName', 'debtorName', 'name', 'description', 'valueDate', 'transactionDate', 'bookingDate', 'date', 'bookingStatus', 'type']
+  const slim = r => Object.fromEntries(keep.filter(k => r[k] != null).map(k => [k, typeof r[k] === 'string' ? r[k].slice(0, 200) : r[k]]))
+  let n = 0
+  await mutate('bank/feed', d => {
+    const vd = r => String(r.valueDate || r.date || '').slice(0, 10)
+    const old = (d.tx || []).filter(r => vd(r) < from || vd(r) > to)
+    const tx = [...old, ...rows.map(slim)]; n = rows.length
+    return { at: Date.now(), from: d.from && d.from < from ? d.from : from, tx }
+  })
+  await store().delete('cache/bank').catch(() => {})
+  return { ok: true, rows: n }
+}
 // Things known to be missing that no system can see, such as a supplier invoice that never arrived.
 async function acctItem(sess, b) {
   finGuard(sess)
@@ -945,7 +999,7 @@ const ilsT = v => nis0.format(Math.abs(+v || 0)) + ' ₪'
 const docT = d => `${d.typeName} ${d.number}, ${d.client}, ${ilsT(d.total)}`
 const expT = e => `${e.supplier || 'בלי ספק'}${e.number ? ' ' + e.number : ''}, ${ilsT(e.total)}`
 const mailT = x => `${x.fromName || x.from}: "${String(x.subject || '').slice(0, 60)}"`
-const PUSH_T = { start: 'הבדיקה האוטומטית פועלת', new: 'הוצאה חדשה מחכה לאישור במורנינג', sent: 'נשלח לרו״ח ואומת', fail: 'בעיה בדרך לרו״ח', fwd: 'הועבר אוטומטית למורנינג', mail: 'מייל שצריך לבדוק', deal: 'חסרה חשבונית מס', till: 'סגירת קופה חסרה', bank: 'חיוב בלי מסמך במורנינג', bankin: 'כסף נכנס בלי קבלה במורנינג', err: 'תקלה בבדיקה האוטומטית', day: 'סיכום יום, דוח לרו״ח' }
+const PUSH_T = { start: 'הבדיקה האוטומטית פועלת', new: 'הוצאה חדשה מחכה לאישור במורנינג', sent: 'נשלח לרו״ח ואומת', fail: 'בעיה בדרך לרו״ח', fwd: 'הועבר אוטומטית למורנינג', mail: 'מייל שצריך לבדוק', deal: 'חסרה חשבונית מס', till: 'סגירת קופה חסרה', bank: 'חיוב בלי מסמך במורנינג', bankin: 'כסף נכנס בלי קבלה במורנינג', incask: 'כסף נכנס ולא זוהה: הכנסה?', err: 'תקלה בבדיקה האוטומטית', day: 'סיכום יום, דוח לרו״ח' }
 const quiet = h => h >= 23 || h < 7
 // What is still open, in words, for the evening summary (the report counts the same things).
 function openOf(D, au, now) {
@@ -958,6 +1012,7 @@ function openOf(D, au, now) {
   n(m.expenses.filter(e => !e.file && !sent['e:' + e.id] && !base['e:' + e.id]).length, 'הוצאה אחת בלי קובץ', 'הוצאות בלי קובץ')
   n(((pub && pub.missing) || []).length, 'יום אחד בלי סגירת קופה', 'ימים בלי סגירת קופה')
   n(Object.keys(A.items || {}).length, 'דבר אחד שנרשם כחסר', 'דברים שנרשמו כחסרים')
+  if (D.inc) n(D.inc.rows.filter(r => r.st === 'ask').length, 'הפקדה אחת לאישור כהכנסה', 'הפקדות לאישור כהכנסה')
   if (D.bank) { const b = D.bank.rows.filter(r => r.st === 'open'); n(b.filter(r => r.dir === 'out').length, 'חיוב אחד בלי מסמך', 'חיובים בלי מסמך'); n(b.filter(r => r.dir === 'in').length, 'כסף שנכנס בלי קבלה', 'הפקדות בלי קבלה') }
   return o
 }
@@ -1000,6 +1055,12 @@ export async function check({ now = Date.now(), push = notify } = {}) {
       const from = dayIL(au.bankSince - 3 * 864e5) // the card reports a charge a day or two after it is made
       for (const r of D.bank.rows) if (r.st === 'open' && r.date >= from) add(r.dir === 'in' ? 'bankin' : 'bank', `${r.name} ${ilsT(r.amount)}, ${dIL(r.date)} (${r.src === 'bank' ? 'בנק' : 'כרטיס'})`, 'bank:' + r.id)
     } else if (D.bankError) flaky('bank', 'הבנק והכרטיס לא נבדקו: ' + D.bankError)
+    // a deposit that matches none of our invoices: Ben says whether it is income
+    if (D.inc) {
+      if (!au.incSince) au.incSince = now
+      const from = dayIL(au.incSince - 3 * 864e5)
+      for (const r of D.inc.rows) if (r.st === 'ask' && r.date >= from) add('incask', `${r.name} ${ilsT(r.amount)}, ${dIL(r.date)}: לא נמצאה חשבונית. לאשר באפליקציה אם זו הכנסה`, 'inc:' + r.id)
+    }
     for (const ds of (pub && pub.missing) || []) add('till', 'הקופה של ' + dIL(ds) + ' לא נסגרה באפליקציית הפאב', 'till:' + ds)
 
     // new documents to the accountant: income documents Morning does not send itself, and every new expense
@@ -1094,7 +1155,7 @@ const ROUTES = {
   settings: { owner: true, fn: saveSettings },
   calendar: { owner: true, fn: saveCalendar },
   depsent: { fn: depSent }, depextra: { fn: depExtra }, depextradel: { fn: depExtraDel }, depskip: { fn: depSkip }, depcfg: { owner: true, fn: depCfg },
-  acctsend: { fn: acctSend }, acctmark: { fn: acctMark }, mailfwd: { fn: mailFwd }, mailskip: { fn: mailSkip }, acctitem: { fn: acctItem }, bankskip: { fn: bankSkip },
+  acctsend: { fn: acctSend }, acctmark: { fn: acctMark }, mailfwd: { fn: mailFwd }, mailskip: { fn: mailSkip }, acctitem: { fn: acctItem }, bankskip: { fn: bankSkip }, incdecide: { fn: incDecide },
   acctcfg: { owner: true, fn: acctCfg }, gmail: { owner: true, fn: saveGmail },
   user: { owner: true, fn: saveUser },
   password: { fn: myPassword },
@@ -1108,6 +1169,7 @@ export default async (req, context) => {
     if (req.method === 'GET' && path === 'status') return json({ setup: !!(await read('users')) })
     if (req.method === 'POST' && path === 'login') return json(await login(await body()))
     if (req.method === 'POST' && path === 'setup') return json(await setup(await body()))
+    if (req.method === 'POST' && path === 'bankfeed') return json(await bankFeed(req))
     const sess = await session(req)
     if (!sess) return json({ error: 'צריך להתחבר מחדש' }, 401)
     if (req.method === 'GET' && path === 'state') return json(await state(sess))

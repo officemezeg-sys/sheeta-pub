@@ -85,3 +85,63 @@ export function normTx(r) {
     amount: Math.round(amt * 100) / 100, pending: r.bookingStatus === 'pending',
   }
 }
+
+/* ---------- money in: income is what reaches the bank (Ben, 16.12.2026), not what the receipts say ---------- */
+// Each deposit is matched to the company's own invoices in Morning. What is not income (the owners' money, a VAT refund)
+// is set aside by itself; card clearing is sales; and whatever is left goes to Ben to approve as income or not.
+const OWNERS = /צוקרון|ארליך|הלוואת בעלים|העברת בעלים|הון בעלים/
+const STATE = /מכס ומע|מע"מ|מע”מ|רשות המסים|מס הכנסה|ביטוח לאומי|פקיד שומה/
+const CLEARING = /מקס איט|ישראכרט|כאל |כרטיסי אשראי לישראל|לאומי קארד|אמריקן אקספרס|דיינרס|שב"א/
+const WITHHOLD = [0.95, 0.97, 0.98, 0.99, 0.93, 0.92, 0.9, 0.8, 0.7] // withholding tax kept by the customer (ניכוי במקור)
+
+// ins: deposits { id, date, name, desc, amount }. docs: income documents { key, type, number, date, client, total, exVat }
+// (tax invoices, invoice-receipts and transaction accounts). dec: Ben's answers by deposit id { inc: true|false, note }.
+// vat: e.g. 0.18. Returns rows { t, st, why, docs, f, exVat, counted }, where st is
+// doc (matched to invoices), card (card clearing), own (owners' money), state (a refund from the state), yes / no (Ben said), ask.
+export function matchIncome(ins, docs, dec = {}, vat = 0.18) {
+  const used = new Set(), rows = [], r2 = x => Math.round(x * 100) / 100
+  const pref = d => (+d.type === 300 ? 0 : 1) // a tax invoice before the transaction account of the same deal
+  const live = docs.filter(d => Math.abs(+d.total) > 0)
+  const ratio = ds => { const t = ds.reduce((s, d) => s + Math.abs(+d.total), 0), x = ds.reduce((s, d) => s + Math.abs(+d.exVat || 0), 0); return t ? x / t : 1 / (1 + vat) }
+  // a transaction account and its tax invoice are one deal: once one is used, so is its twin (same client and total)
+  const take = ds => { for (const d of ds) { used.add(d.key); for (const o of live) if (o.key !== d.key && sameName(o.client, d.client) && Math.abs(Math.abs(+o.total) - Math.abs(+d.total)) < 0.01 && (+o.type === 300) !== (+d.type === 300)) used.add(o.key) } }
+  const free = () => live.filter(d => !used.has(d.key))
+  const list = [...ins].sort((a, b) => String(a.date).localeCompare(String(b.date)))
+  for (const t of list) {
+    const n = `${t.name || ''} ${t.desc || ''}`, row = { t, st: 'ask', why: '', docs: [], f: 1, exVat: 0 }
+    rows.push(row)
+    if (OWNERS.test(n)) { row.st = 'own'; row.why = 'כסף של הבעלים (הלוואה או הון), לא הכנסה'; continue }
+    if (STATE.test(n)) { row.st = 'state'; row.why = 'החזר מהמדינה (מע״מ או מס), לא הכנסה'; continue }
+    if (CLEARING.test(n)) { row.st = 'card'; row.why = 'סליקת אשראי: מכירות בכרטיס'; continue }
+    // 1. the deposit names its invoices ("50009+50008", "חש 50007")
+    const refs = (String(t.desc || '').match(/\d{4,6}/g) || [])
+    let hit = refs.length ? free().filter(d => refs.includes(String(d.number)) && +d.type !== 300) : []
+    if (hit.length) { const s = hit.reduce((a, d) => a + Math.abs(+d.total), 0), f = t.amount / s; if (f > 0.65 && f < 1.01) { Object.assign(row, { st: 'doc', docs: hit, f: f > 0.995 ? 1 : f, why: 'לפי מספר החשבונית בהעברה' }) } }
+    // 2. one invoice of the same amount; 3. several invoices of one client; 4. the same with withholding tax
+    for (const f of [1, ...WITHHOLD]) {
+      if (row.st === 'doc') break
+      const c = free().filter(d => { const nm = sameName(d.client, t.name), g = gap(d.date, t.date); return nm ? g <= 90 : (f === 1 && g <= 30) })
+      let best = null
+      for (const d of c) {
+        const nm = sameName(d.client, t.name), want = Math.abs(+d.total) * f
+        if (Math.abs(want - t.amount) > (nm ? 1 : 0.5) || (!nm && f !== 1)) continue
+        const sc = (nm ? 1000 : 0) + pref(d) * 100 - gap(d.date, t.date)
+        if (!best || sc > best.sc) best = { sc, d, nm }
+      }
+      if (best) { Object.assign(row, { st: 'doc', docs: [best.d], f, why: f === 1 ? (best.nm ? 'סכום ושם הלקוח' : 'אותו סכום, בתוך 30 יום מהחשבונית') : `סכום החשבונית פחות ניכוי במקור של ${Math.round((1 - f) * 100)}%` }); break }
+      const same = c.filter(d => sameName(d.client, t.name) && +d.type !== 300).slice(0, 12)
+      const sub = subset(same.map(d => ({ ...d, total: Math.abs(+d.total) * f })), t.amount)
+      if (sub) { Object.assign(row, { st: 'doc', docs: same.filter(d => sub.some(s => s.key === d.key)), f, why: (f === 1 ? 'כמה חשבוניות של הלקוח' : `כמה חשבוניות פחות ניכוי במקור של ${Math.round((1 - f) * 100)}%`) }); break }
+    }
+    if (row.st === 'doc') take(row.docs)
+  }
+  for (const row of rows) {
+    const d = dec[row.t.id]
+    if (d) { row.auto = row.st; row.st = d.inc ? 'yes' : 'no'; row.note = d.note || '' }
+    row.counted = ['doc', 'card', 'yes'].includes(row.st)
+    // income before VAT. With withholding tax the income is the whole invoice: the tax kept is paid on our account.
+    row.exVat = !row.counted ? 0 : row.docs.length ? r2(row.t.amount / row.f * ratio(row.docs)) : r2(row.t.amount / (1 + vat))
+    row.withheld = row.f < 1 ? r2(row.t.amount / row.f - row.t.amount) : 0
+  }
+  return { rows: rows.sort((a, b) => (a.t.date < b.t.date ? 1 : -1)), spare: free() }
+}

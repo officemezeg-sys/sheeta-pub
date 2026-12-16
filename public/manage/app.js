@@ -300,6 +300,9 @@ function calcFin() {
   for (const d of inc) { if (!live(d)) continue
     if (+d.type === 320) paid.push({ month: d.month, date: d.date, receipt: d.number, invoice: d.number, invoiceId: d.id, client: d.client, clientId: d.clientId, paid: Math.abs(+d.total), exVat: Math.abs(+d.exVat), counted: true })
     if (+d.type === 330) paid.push({ month: d.month, date: d.date, receipt: '', invoice: d.number, invoiceId: d.id, client: d.client, clientId: d.clientId, paid: -Math.abs(+d.total), exVat: -Math.abs(+d.exVat), counted: true }) }
+  // income is the money that reached the bank (deposits matched to our invoices, card clearing, and what Ben approved).
+  // Receipts stay beside it for comparison. Without the bank data the app falls back to the receipts.
+  const bi = F.bankInc && Array.isArray(F.bankInc.rows) ? F.bankInc.rows : null
   // months
   const cur = S.today.slice(0, 7), months = []
   for (let m = '2026-10'; m <= cur; m = nextM(m)) months.push(m)
@@ -307,12 +310,12 @@ function calcFin() {
   const agg = (from, to) => {
     const inD = ds => !!ds && ds >= from && ds <= to, inM = m => !!m && m >= from.slice(0, 7) && m <= to.slice(0, 7)
     const ii = inc.filter(d => inD(d.date) && isInc(d)), pp = paid.filter(r => inD(r.date) && r.counted), bt = tax.filter(r => inD(r.date))
-    const income = sum(pp, r => r.exVat), invoiced = sum(ii, d => sg(d) * Math.abs(+d.exVat))
+    const rcpt = sum(pp, r => r.exVat), bb = bi ? bi.filter(r => r.counted && inD(r.date)) : [], income = bi ? sum(bb, r => r.exVat) : rcpt, invoiced = sum(ii, d => sg(d) * Math.abs(+d.exVat))
     const kegL = sum(ii, d => sg(d) * (+d.kegLiters || 0)), beer = sum(ii, d => sg(d) * (+d.beerExVat || 0))
     const cm = sum(exp.filter(e => inD(e.date) && e.category !== 'פקדון'), e => e.exVat), cx = sum(man.filter(r => inM(r.month)), r => r.amount)
     const tx = sum(bt, r => r.tax), py = sum(pay.filter(r => inM(r.month)), r => r.total), costs = cm + cx + tx + py
     const ppl = kegL ? r2(beer / kegL) : null, rate = rateFor(to.slice(0, 7))
-    return { from, to, income: r2(income), invoiced: r2(invoiced), docs: new Set(pp.filter(r => r.invoiceId && r.exVat > 0).map(r => r.invoiceId)).size, costsMorning: r2(cm), costsManual: r2(cx), beerTax: r2(tx), payroll: r2(py), costs: r2(costs), profit: r2(income - costs), liters: r2(sum(bt, r => r.liters)), kegLiters: r2(kegL), ppl, pplNet: ppl != null ? r2(ppl - rate) : null, rate, beerOpen: bt.filter(r => r.open).length }
+    return { from, to, income: r2(income), incomeRcpt: r2(rcpt), incN: bb.length, incIn: r2(sum(bb, r => r.amount)), fromBank: !!bi, invoiced: r2(invoiced), docs: new Set(pp.filter(r => r.invoiceId && r.exVat > 0).map(r => r.invoiceId)).size, costsMorning: r2(cm), costsManual: r2(cx), beerTax: r2(tx), payroll: r2(py), costs: r2(costs), profit: r2(income - costs), liters: r2(sum(bt, r => r.liters)), kegLiters: r2(kegL), ppl, pplNet: ppl != null ? r2(ppl - rate) : null, rate, beerOpen: bt.filter(r => r.open).length }
   }
   const monthly = months.map(month => ({ month, ...agg(month + '-01', month + '-31') }))
   // categories
@@ -331,7 +334,7 @@ function calcFin() {
   // fixed monthly costs that should appear
   const EXPECTED = [['שכר', ['שכר', 'משכורת']], ['מאלט, כשות ושמרים', ['נפתלי', 'מאלט', 'לתת', 'כשות', 'שמרים']], ['חשמל', ['חשמל']], ['ביטוח', ['ביטוח']], ['רכב ודלק', ['דלק', 'רכב', 'ליסינג']]]
   const missing = m => EXPECTED.filter(([item, w]) => { const hit = t => w.some(x => String(t).includes(x)); return !(exp.some(e => e.month === m && hit(e.supplier + ' ' + e.category)) || man.some(r => r.month === m && hit((r.item || '') + ' ' + (r.note || ''))) || (item === 'שכר' && pay.some(r => r.month === m && r.total > 0))) }).map(x => x[0])
-  FIN = { monthly, agg, cat, tax, paid, ar, vat: Object.values(vat).sort((a, b) => (a.period < b.period ? -1 : 1)), missing, man, months }
+  FIN = { monthly, agg, cat, tax, paid, ar, bank: bi, asks: bi ? bi.filter(r => r.st === 'ask') : [], vat: Object.values(vat).sort((a, b) => (a.period < b.period ? -1 : 1)), missing, man, months }
 }
 const finMonth = () => { if (!FIN) return null; const ms = FIN.months; let m = SEL.m; if (!ms.includes(m)) { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1); const prev = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); m = ms.includes(prev) ? prev : ms[ms.length - 1] } return m }
 const docFor = no => F && no ? (F.income || []).find(d => String(d.number) === String(no) && [300, 305, 320].includes(+d.type)) : null
@@ -708,7 +711,8 @@ function vHome() {
   let money = ''
   if (ME().finance && FIN) {
     const m = finMonth(), r = FIN.monthly.find(x => x.month === m) || {}, arT = sum(FIN.ar.filter(d => d.billed), d => d.opened), old = FIN.ar.filter(d => d.billed && d.days > 45)
-    money = `<div class="kpis">${kpi('הכנסות ב' + mLabel(m), money_(r.income), 'לפי קבלות')}${kpi('הוצאות', money_(r.costs))}${kpi('תוצאה', money_(r.profit), '', r.profit < 0 ? 'neg' : '')}${kpiAct('arlist', 'כל מה שממתין לתשלום, מסמך מסמך', 'ממתין לתשלום', money_(arT), 'על חשבוניות מס')}</div>`
+    for (const x of FIN.asks) al.unshift(incAlert(x))
+    money = `<div class="kpis">${r.fromBank ? kpiAct('inclist', 'כל כסף שנכנס, שורה שורה', 'הכנסות ב' + mLabel(m), money_(r.income), 'כסף שנכנס לבנק, בלי מע״מ') : kpi('הכנסות ב' + mLabel(m), money_(r.income), 'לפי קבלות')}${kpi('הוצאות', money_(r.costs))}${kpi('תוצאה', money_(r.profit), '', r.profit < 0 ? 'neg' : '')}${kpiAct('arlist', 'כל מה שממתין לתשלום, מסמך מסמך', 'ממתין לתשלום', money_(arT), 'על חשבוניות מס')}</div>`
     money += posKpis()
     for (const d of old) al.push(`<div class="alert"><span class="pill bad">גבייה</span><div class="grow">${esc(d.client)}: חשבונית ${esc(d.number)} פתוחה ${d.days} ימים, ${money(d.opened)}</div></div>`)
     if (r.beerOpen) al.push(`<div class="alert"><span class="pill warn">מס קנייה</span><div class="grow">ב־${r.beerOpen} חשבוניות ב${mLabel(m)} חסרה כמות ליטרים. <a href="#money">לכספים</a></div></div>`)
@@ -737,6 +741,17 @@ function arModal() {
   const tbl = (xs, empty) => `<div class="card scroll"><table class="t2"><thead><tr><th>לקוח</th><th>מסמך</th><th>תאריך</th><th class="n">ימים</th><th class="n">פתוח</th><th></th></tr></thead><tbody>${xs.map(row).join('') || `<tr><td colspan="6" class="mute">${empty}</td></tr>`}</tbody></table></div>`
   openM(() => `<h2>ממתין לתשלום: ${money(sum(bill, d => d.opened))}</h2><p class="mute">חשבוניות מס שלא נסגרו בקבלה, מהוותיקה לחדשה. כולל מע״מ. מעל 45 יום באדום.</p>${tbl(bill, 'אין חשבוניות פתוחות.')}
    ${deal.length ? `<h2 style="margin-top:14px">ועוד בחשבונות עסקה: ${money(sum(deal, d => d.opened))}</h2><p class="mute">דרישות תשלום שעוד לא הופקה להן חשבונית מס.</p>${tbl(deal, '')}` : ''}<p class="small mute">לקוח ששילם: מפיקים לו קבלה במורנינג מתוך החשבונית, והיא יורדת מכאן.</p>`)
+}
+// Each deposit and how the app counted it. Ben can flip any of them.
+const INC_ST = { doc: ['מחשבונית', 'ok'], card: ['סליקת אשראי', 'ok'], yes: ['אישרת כהכנסה', 'ok'], own: ['כסף של הבעלים', ''], state: ['החזר מהמדינה', ''], no: ['סימנת: לא הכנסה', ''], ask: ['לאישור שלך', 'bad'] }
+const incWhy = r => r.st === 'doc' || (r.docs || []).length ? (r.docs || []).map(d => (+d.type === 300 ? 'ח. עסקה ' : 'חשבונית ') + d.number).join(', ') + (r.withheld ? ` · ניכוי במקור ${money(r.withheld)}` : '') : r.st === 'yes' || r.st === 'no' ? esc(r.note || '') : r.st === 'card' ? esc(r.desc || '') : ''
+const incBtns = r => r.st === 'ask' ? `<button class="linkbtn" data-act="incyes" data-id="${esc(r.id)}">הכנסה</button> · <button class="linkbtn" data-act="incno" data-id="${esc(r.id)}">לא הכנסה</button>` : r.st === 'yes' || r.st === 'no' ? `<button class="linkbtn" data-act="incundo" data-id="${esc(r.id)}">ביטול ההחלטה</button>` : `<button class="linkbtn" data-act="${r.counted ? 'incno' : 'incyes'}" data-id="${esc(r.id)}">${r.counted ? 'זו לא הכנסה' : 'זו כן הכנסה'}</button>`
+const incAlert = r => `<div class="alert"><span class="pill bad">הכנסה?</span><div class="grow">נכנסו לבנק <b>${money(r.amount)}</b> מ<b>${esc(r.name)}</b> · ${dHe(r.date)}${r.desc ? ' · ' + esc(r.desc) : ''}. לא נמצאה חשבונית שמתאימה.<div class="small" style="margin-top:2px">${incBtns(r)}</div></div></div>`
+function incModal() {
+  if (!FIN || !FIN.bank) return
+  openM(() => { const P = finPer(), xs = (FIN.bank || []).filter(r => r.date >= P.from && r.date <= P.to), inc = xs.filter(r => r.counted); return `<h2>הכנסות ${esc(P.label)}: ${money(sum(inc, r => r.exVat))} בלי מע״מ</h2><p class="mute">כל כסף שנכנס לבנק בתקופה (${money(sum(inc, r => r.amount))} מהם נספרו כהכנסה, כולל מע״מ). הפקדה של לקוח מותאמת לחשבונית שלו במורנינג. מה שלא זוהה מחכה לאישור שלך.</p>
+   <div class="card scroll"><table class="t2"><thead><tr><th>תאריך</th><th>ממי</th><th class="n">נכנס</th><th>מה זה</th><th class="n">הכנסה בלי מע״מ</th><th></th></tr></thead><tbody>${xs.map(r => `<tr><td class="t">${dHe(r.date)}</td><td>${esc(r.name)}${r.desc ? `<div class="small mute">${esc(r.desc)}</div>` : ''}</td><td class="n">${money(r.amount)}</td><td><span class="pill ${INC_ST[r.st][1]}">${INC_ST[r.st][0]}</span> <span class="small">${incWhy(r)}</span></td><td class="n">${r.counted ? money(r.exVat) : '—'}</td><td>${incBtns(r)}</td></tr>`).join('') || '<tr><td colspan="6" class="mute">לא נכנס כסף לבנק בתקופה הזו.</td></tr>'}</tbody></table></div>
+   <p class="small mute">הכנסה מחשבונית נספרת לפי החשבונית בלי מע״מ, ואם הלקוח ניכה מס במקור, לפי החשבונית המלאה. סליקת אשראי והפקדה שאישרת: הסכום חלקי ${1 + (+(F.settings.vatRate || 18)) / 100}. לפי קבלות במורנינג יוצא ${money(FIN.agg(P.from, P.to).incomeRcpt)}.</p>` })
 }
 function oweModal() {
   if (!F) return
@@ -826,10 +841,11 @@ function vMoney() {
   const arT = sum(FIN.ar.filter(d => d.billed), d => d.opened), unb = sum(FIN.ar.filter(d => !d.billed), d => d.opened), miss = P.month ? FIN.missing(P.month) : []
   const curRate = rateFor(S.today.slice(0, 7)), when = new Date(F.at)
   return `<div class="hd"><h1>כספים</h1><span class="sp"></span>${perSel(P)}<button class="btn sm" data-act="finreload">רענון ממורנינג</button></div>
-  ${note}<p style="margin:-6px 0 8px"><b>${esc(P.label)}</b> <span class="small mute">${dHe(P.from)} עד ${dHe(P.to > S.today ? S.today : P.to)}</span></p><p class="small mute" style="margin-top:-6px">הכול בלי מע״מ. הכנסה נרשמת רק כשיש קבלה על חשבונית מס, בחודש הקבלה. עודכן ממורנינג ב־${when.getHours()}:${String(when.getMinutes()).padStart(2, '0')}.</p>
+  ${note}<p style="margin:-6px 0 8px"><b>${esc(P.label)}</b> <span class="small mute">${dHe(P.from)} עד ${dHe(P.to > S.today ? S.today : P.to)}</span></p><p class="small mute" style="margin-top:-6px">הכול בלי מע״מ. ${r.fromBank ? 'הכנסה היא כסף שנכנס לבנק: תשלום של לקוח (לפי החשבונית שלו) וסליקת אשראי. כסף של הבעלים והחזרי מע״מ לא נספרים' : 'הכנסה נרשמת רק כשיש קבלה על חשבונית מס, בחודש הקבלה' + (F.bankIncError ? ' (נתוני הבנק לא נטענו: ' + esc(F.bankIncError) + ')' : '')}. עודכן ממורנינג ב־${when.getHours()}:${String(when.getMinutes()).padStart(2, '0')}.</p>
   ${miss.length ? `<div class="warnbox"><b>עוד לא נרשמו לחודש הזה:</b> ${esc(miss.join(', '))}. עד שיירשמו, התוצאה כאן גבוהה מהאמת.</div>` : ''}
   ${F.payrollError ? `<div class="warnbox">${esc(F.payrollError)}</div>` : ''}
-  <div class="kpis">${kpiGo('הכנסות (קבלות)', money(r.income), `${r.docs || 0} חשבוניות שולמו · חויבו ${P.month ? 'החודש' : 'בתקופה'} ${money(r.invoiced)}`)}${kpiGo('הוצאות', money(r.costs), `מורנינג ${money(r.costsMorning)} · מס קנייה ${money(r.beerTax)} · שכר מבשלה ${money(r.payroll)} · ידני ${money(r.costsManual)}`)}${kpi('תוצאה', money(r.profit), r.income ? 'שיעור ' + pct(r.profit / r.income) : '', r.profit < 0 ? 'neg' : '')}${kpi('ליטרי בירה', int(r.liters), `מחיר ממוצע בחביות ${money1(r.ppl)} · אחרי מס ${money1(r.pplNet)}`)}${kpiAct('arlist', 'כל מה שממתין לתשלום, מסמך מסמך', 'ממתין לתשלום', money(arT), `ועוד ${money(unb)} בחשבונות עסקה`)}</div>
+  ${FIN.asks.length ? `<div class="card" style="margin-bottom:10px"><h2 style="margin-bottom:8px">${FIN.asks.length === 1 ? 'הפקדה אחת מחכה' : FIN.asks.length + ' הפקדות מחכות'} לאישור שלך</h2>${FIN.asks.map(incAlert).join('')}</div>` : ''}
+  <div class="kpis">${r.fromBank ? kpiAct('inclist', 'כל כסף שנכנס, שורה שורה', 'הכנסות (נכנס לבנק)', money(r.income), `${r.incN} הפקדות · לפי קבלות ${money(r.incomeRcpt)} · חויבו ${money(r.invoiced)}`) : kpiGo('הכנסות (קבלות)', money(r.income), `${r.docs || 0} חשבוניות שולמו · חויבו ${P.month ? 'החודש' : 'בתקופה'} ${money(r.invoiced)}`)}${kpiGo('הוצאות', money(r.costs), `מורנינג ${money(r.costsMorning)} · מס קנייה ${money(r.beerTax)} · שכר מבשלה ${money(r.payroll)} · ידני ${money(r.costsManual)}`)}${kpi('תוצאה', money(r.profit), r.income ? 'שיעור ' + pct(r.profit / r.income) : '', r.profit < 0 ? 'neg' : '')}${kpi('ליטרי בירה', int(r.liters), `מחיר ממוצע בחביות ${money1(r.ppl)} · אחרי מס ${money1(r.pplNet)}`)}${kpiAct('arlist', 'כל מה שממתין לתשלום, מסמך מסמך', 'ממתין לתשלום', money(arT), `ועוד ${money(unb)} בחשבונות עסקה`)}</div>
   <div class="g2"><div class="card"><h2>הכנסות מול הוצאות</h2><div class="trend">${ms.map(x => `<div class="mo${inM(x.month) ? ' sel' : ''}" data-act="msel" data-id="${x.month}"><b class="${x.profit < 0 ? 'neg' : ''}">${x.income || x.costs ? nf0.format(Math.round(x.profit / 1000)) + 'K' : ''}</b><div class="pair"><i style="height:${x.income / mx * 100}%" title="הכנסות"></i><i class="c" style="height:${x.costs / mx * 100}%" title="הוצאות"></i></div><small>${HM[+x.month.slice(5) - 1]}</small></div>`).join('')}</div><p class="small mute">ירוק: הכנסות. אפור: הוצאות. המספר מעל: התוצאה באלפי ₪.</p></div>
   <div class="card"><h2>לאן הלך הכסף</h2><div class="bars">${cats.map(([c, v]) => `<div class="bar2"><span>${esc(c)}</span><i class="${/\(ידני\)$/.test(c) ? 'm' : ''}" style="width:${Math.max(2, v / cmx * 100)}%"></i>${money(v)}</div>`).join('') || '<p class="mute">אין הוצאות בתקופה הזו.</p>'}</div></div></div>
   <div class="sec"><h2>מס קנייה על בירה</h2><p>ב${P.month ? mLabel(m) : 'תקופה'} נמכרו <b>${int(r.liters)}</b> ליטר. לפי <span class="t">${nf2.format(r.rate || curRate)} ₪</span> לליטר, המס הוא <b>${money(r.beerTax)}</b>.</p>
@@ -1006,6 +1022,10 @@ const A = {
   mailfwd: async (id, b) => { if (!armed(b)) return; const j = await call('mailfwd', { id }, '', b); if (j) { toast(`הועבר למורנינג (${j.files} קבצים). הטיוטה תופיע תוך כמה דקות`); loadBooks(false, true) } },
   mailskipm: (id) => skipModal(id),
   arlist: () => arModal(),
+  inclist: () => incModal(),
+  incyes: (id, b) => incSet(id, { inc: true }, 'נרשם כהכנסה', b),
+  incno: (id, b) => incSet(id, { inc: false }, 'נרשם: לא הכנסה', b),
+  incundo: (id, b) => incSet(id, { undo: true }, 'ההחלטה בוטלה', b),
   owelist: () => oweModal(),
   bankskipm: (id) => bankSkipModal(id),
   bankunskip: async (id, b) => { if (await call('bankskip', { id, undo: true }, 'הסימון בוטל', b)) loadBooks(false, true) },
@@ -1021,6 +1041,7 @@ const A = {
   depskip: async (k, b) => { const R = depQ(); if (R && await call('depskip', { q: R.q, key: k, skip: b.dataset.s === '1' }, b.dataset.s === '1' ? 'השורה לא תיספר' : 'השורה נספרת שוב', b)) loadDep(false, true) },
   depextradel: async (id, b) => { if (await call('depextradel', { q: b.dataset.q, id }, 'נמחק', b)) loadDep(false, true) },
 }
+async function incSet(id, o, msg, b) { if (await call('incdecide', { id, ...o }, msg, b)) await loadFin(false) }
 function armed(b) { if (b.dataset.armed) return true; b.dataset.armed = '1'; const t = b.textContent; b.textContent = 'בטוח? לחצו שוב'; setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = t } }, 3500); return false }
 document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]'); if (!el) return
