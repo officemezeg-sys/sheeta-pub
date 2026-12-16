@@ -609,6 +609,7 @@ function vBooks() {
    ${G.configured ? `<div class="card scroll"><table class="t2 stack"><thead><tr><th>התקבל</th><th>מאת</th><th>נושא וקבצים</th><th>במורנינג</th></tr></thead><tbody>${C.pm.filter(m => SEL.bkall || C.mailSt(m) !== 'other').map(mailRow).join('') || '<tr><td colspan="4" class="mute">אין מיילים עם חשבונית בתקופה הזו.</td></tr>'}</tbody></table></div><p class="small mute">כל מייל ב־${esc(G.user)} עם PDF או תמונה. מייל שנראה כמו חשבונית חייב להגיע למורנינג, או לקבל סימון שהוא לא חשבונית. ההתאמה למורנינג: לפי מספר המסמך שבנושא או בשם הקובץ, לפי הזמן שבו מורנינג פתח טיוטה אחרי שהמייל הועבר אליו, או לפי שם השולח ותאריך קרוב.</p>` : '<p class="mute">כשהתיבה תחובר, כאן יופיע כל מייל עם חשבונית, ולידו אם הוא הגיע למורנינג.</p>'}</div>`
 }
 function bankSec(C) {
+  if (BK.bankOff) return `<p class="mute">${esc(BK.bankOff)}, ולכן האפליקציה לא רואה את החיובים בכרטיס ובבנק. הבדיקה שלהם נעשית בינתיים מחוץ לאפליקציה.</p>`
   if (BK.bankError && !BK.bank) return `<p class="neg">${esc(BK.bankError)}</p>`
   if (!BK.bank) return '<p class="mute">טוען…</p>'
   const ST = { match: ['ok', 'יש מסמך'], nodoc: ['', 'לא צריך מסמך'], skip: ['', 'סומן'], open: ['bad', 'חסר מסמך'] }

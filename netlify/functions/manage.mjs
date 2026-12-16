@@ -292,6 +292,7 @@ async function gw(path, biz) {
     const r = await _fetch(APIGW + path, { headers: { accept: 'application/json', authorization: 'Bearer ' + tok, 'x-app-id': 'business', 'x-resource-id': biz } })
     if (r.status === 401 && i === 0) { tok = await morningToken(true); continue }
     const j = await r.json().catch(() => null)
+    if (r.status === 403) bad('מפתח ה־API של מורנינג לא מקבל גישה לבנקאות הפתוחה', 403)
     if (!r.ok) bad('הבנקאות הפתוחה של מורנינג לא ענתה' + (j && (j.errorMessage || j.message) ? ': ' + clean(j.errorMessage || j.message, 120) : ' (' + r.status + ')'), 502)
     return j
   }
@@ -777,8 +778,8 @@ async function gather(force) {
     g ? mailScan(g, cfg, force).catch(e => { console.error('mail scan', e); mailErr = mailError(e); return null }) : Promise.resolve(null),
     (async () => { try { usePubStore(pubStore()); pub = await pubSales(START, todayIL()) } catch (e) { console.error('pub sales', e); pubError = 'מכירות הפאב לא נטענו מאפליקציית הפאב' } })(),
   ])
-  let bank = null, bankError = ''
-  try { bank = bankOf(await obCache(force, m.biz), m, drafts, A.bankSkip || {}) } catch (e) { console.error('bank', e); bankError = (e && e.message) || 'הבנק והכרטיס לא נטענו ממורנינג' }
+  let bank = null, bankError = '', bankOff = ''
+  try { bank = bankOf(await obCache(force, m.biz), m, drafts, A.bankSkip || {}) } catch (e) { console.error('bank', e); if (e instanceof HttpError && e.status === 403) bankOff = e.message; else bankError = (e && e.message) || 'הבנק והכרטיס לא נטענו ממורנינג' }
   let mails = []
   if (mc) {
     const items = [...drafts.map(d => ({ key: 'r:' + d.id, created: d.created, number: d.number, supplier: d.supplier, date: d.date })), ...m.expenses.map(e => ({ key: 'e:' + e.id, created: e.created, number: e.number, supplier: e.supplier, date: e.date }))]
@@ -790,7 +791,7 @@ async function gather(force) {
       skip: (A.skip || {})[x.id] || null, appFwd: (A.fwd || {})[x.id] || null,
     })).sort((a, b) => b.at - a.at)
   }
-  return { A, cfg, g, m, drafts, draftsError, mc, mails, mailErr, pub, pubError, bank, bankError, auto: auto || {} }
+  return { A, cfg, g, m, drafts, draftsError, mc, mails, mailErr, pub, pubError, bank, bankError, bankOff, auto: auto || {} }
 }
 const dealsOf = income => paidWithoutInvoice(income).map(x => ({ id: x.deal.id, number: x.deal.number, client: x.deal.client, date: x.deal.date, total: x.deal.total, receipts: x.receipts.map(r => ({ id: r.id, number: r.number, date: r.date, total: r.total })) }))
 async function books(sess, url) {
@@ -801,7 +802,7 @@ async function books(sess, url) {
     gmail: { configured: !!D.g, user: D.g ? D.g.user : '', error: D.mailErr, at: D.mc ? D.mc.at : 0 },
     docs: D.m.income, expenses: D.m.expenses, drafts: D.drafts, draftsError: D.draftsError, mails: D.mails,
     sent: D.A.sent || {}, items: D.A.items || {}, deals: dealsOf(D.m.income), pub: D.pub, pubError: D.pubError,
-    bank: D.bank, bankError: D.bankError, bankSince: au.bankSince || 0,
+    bank: D.bank, bankError: D.bankError, bankOff: D.bankOff, bankSince: au.bankSince || 0,
     auto: { on: !!au.since, since: au.since || 0, base: au.base || {}, run: au.run || null, push: au.push || null, log: (au.log || []).slice(-80).reverse() },
   }
 }
