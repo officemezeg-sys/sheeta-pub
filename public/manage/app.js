@@ -15,6 +15,7 @@ const mLabel = m => { const [y, mm] = String(m || '').split('-').map(Number); re
 const dHe = s => s ? s.slice(8, 10) + '.' + s.slice(5, 7) + '.' + s.slice(2, 4) : '—'
 const nextM = m => { let [y, mm] = m.split('-').map(Number); mm++; if (mm > 12) { mm = 1; y++ } return y + '-' + String(mm).padStart(2, '0') }
 const days = (a, b) => Math.round((Date.parse(b + 'T00:00:00Z') - Date.parse(a + 'T00:00:00Z')) / 864e5)
+const kpiAct = (act, tip, ...a) => kpi(...a).replace('<div class="kpi">', `<div class="kpi click" data-act="${act}" title="${tip}">`)
 const kpiGo = (...a) => kpi(...a).replace('<div class="kpi">', '<div class="kpi click" data-act="go" data-id="books" title="לכל ההכנסות וההוצאות, אחת אחת">')
 const kpi = (l, v, s, cls) => `<div class="kpi"><span>${l}</span><b class="${cls || ''}">${v}</b>${s ? `<small>${s}</small>` : ''}</div>`
 
@@ -302,15 +303,18 @@ function calcFin() {
   // months
   const cur = S.today.slice(0, 7), months = []
   for (let m = '2026-10'; m <= cur; m = nextM(m)) months.push(m)
-  const monthly = months.map(month => {
-    const ii = inc.filter(d => d.month === month && isInc(d)), pp = paid.filter(r => r.month === month && r.counted), bt = tax.filter(r => r.month === month)
+  // one row of money for any stretch of days: by date where Morning has one, by month for payroll and manual costs
+  const agg = (from, to) => {
+    const inD = ds => !!ds && ds >= from && ds <= to, inM = m => !!m && m >= from.slice(0, 7) && m <= to.slice(0, 7)
+    const ii = inc.filter(d => inD(d.date) && isInc(d)), pp = paid.filter(r => inD(r.date) && r.counted), bt = tax.filter(r => inD(r.date))
     const income = sum(pp, r => r.exVat), invoiced = sum(ii, d => sg(d) * Math.abs(+d.exVat))
     const kegL = sum(ii, d => sg(d) * (+d.kegLiters || 0)), beer = sum(ii, d => sg(d) * (+d.beerExVat || 0))
-    const cm = sum(exp.filter(e => e.month === month && e.category !== 'פקדון'), e => e.exVat), cx = sum(man.filter(r => r.month === month), r => r.amount)
-    const tx = sum(bt, r => r.tax), py = sum(pay.filter(r => r.month === month), r => r.total), costs = cm + cx + tx + py
-    const ppl = kegL ? r2(beer / kegL) : null, rate = rateFor(month)
-    return { month, income: r2(income), invoiced: r2(invoiced), docs: new Set(pp.filter(r => r.invoiceId && r.exVat > 0).map(r => r.invoiceId)).size, costsMorning: r2(cm), costsManual: r2(cx), beerTax: r2(tx), payroll: r2(py), costs: r2(costs), profit: r2(income - costs), liters: r2(sum(bt, r => r.liters)), kegLiters: r2(kegL), ppl, pplNet: ppl != null ? r2(ppl - rate) : null, rate, beerOpen: bt.filter(r => r.open).length }
-  })
+    const cm = sum(exp.filter(e => inD(e.date) && e.category !== 'פקדון'), e => e.exVat), cx = sum(man.filter(r => inM(r.month)), r => r.amount)
+    const tx = sum(bt, r => r.tax), py = sum(pay.filter(r => inM(r.month)), r => r.total), costs = cm + cx + tx + py
+    const ppl = kegL ? r2(beer / kegL) : null, rate = rateFor(to.slice(0, 7))
+    return { from, to, income: r2(income), invoiced: r2(invoiced), docs: new Set(pp.filter(r => r.invoiceId && r.exVat > 0).map(r => r.invoiceId)).size, costsMorning: r2(cm), costsManual: r2(cx), beerTax: r2(tx), payroll: r2(py), costs: r2(costs), profit: r2(income - costs), liters: r2(sum(bt, r => r.liters)), kegLiters: r2(kegL), ppl, pplNet: ppl != null ? r2(ppl - rate) : null, rate, beerOpen: bt.filter(r => r.open).length }
+  }
+  const monthly = months.map(month => ({ month, ...agg(month + '-01', month + '-31') }))
   // categories
   const cat = {}; const addc = (m, c, a) => { const k = m + '|' + c; cat[k] = (cat[k] || 0) + a }
   for (const e of exp) if (e.category !== 'פקדון') addc(e.month, e.category, +e.exVat || 0)
@@ -327,7 +331,7 @@ function calcFin() {
   // fixed monthly costs that should appear
   const EXPECTED = [['שכר', ['שכר', 'משכורת']], ['מאלט, כשות ושמרים', ['נפתלי', 'מאלט', 'לתת', 'כשות', 'שמרים']], ['חשמל', ['חשמל']], ['ביטוח', ['ביטוח']], ['רכב ודלק', ['דלק', 'רכב', 'ליסינג']]]
   const missing = m => EXPECTED.filter(([item, w]) => { const hit = t => w.some(x => String(t).includes(x)); return !(exp.some(e => e.month === m && hit(e.supplier + ' ' + e.category)) || man.some(r => r.month === m && hit((r.item || '') + ' ' + (r.note || ''))) || (item === 'שכר' && pay.some(r => r.month === m && r.total > 0))) }).map(x => x[0])
-  FIN = { monthly, cat, tax, paid, ar, vat: Object.values(vat).sort((a, b) => (a.period < b.period ? -1 : 1)), missing, man, months }
+  FIN = { monthly, agg, cat, tax, paid, ar, vat: Object.values(vat).sort((a, b) => (a.period < b.period ? -1 : 1)), missing, man, months }
 }
 const finMonth = () => { if (!FIN) return null; const ms = FIN.months; let m = SEL.m; if (!ms.includes(m)) { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1); const prev = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); m = ms.includes(prev) ? prev : ms[ms.length - 1] } return m }
 const docFor = no => F && no ? (F.income || []).find(d => String(d.number) === String(no) && [300, 305, 320].includes(+d.type)) : null
@@ -704,7 +708,7 @@ function vHome() {
   let money = ''
   if (ME().finance && FIN) {
     const m = finMonth(), r = FIN.monthly.find(x => x.month === m) || {}, arT = sum(FIN.ar.filter(d => d.billed), d => d.opened), old = FIN.ar.filter(d => d.billed && d.days > 45)
-    money = `<div class="kpis">${kpi('הכנסות ב' + mLabel(m), money_(r.income), 'לפי קבלות')}${kpi('הוצאות', money_(r.costs))}${kpi('תוצאה', money_(r.profit), '', r.profit < 0 ? 'neg' : '')}${kpi('ממתין לתשלום', money_(arT), 'על חשבוניות מס')}</div>`
+    money = `<div class="kpis">${kpi('הכנסות ב' + mLabel(m), money_(r.income), 'לפי קבלות')}${kpi('הוצאות', money_(r.costs))}${kpi('תוצאה', money_(r.profit), '', r.profit < 0 ? 'neg' : '')}${kpiAct('arlist', 'כל מה שממתין לתשלום, מסמך מסמך', 'ממתין לתשלום', money_(arT), 'על חשבוניות מס')}</div>`
     money += posKpis()
     for (const d of old) al.push(`<div class="alert"><span class="pill bad">גבייה</span><div class="grow">${esc(d.client)}: חשבונית ${esc(d.number)} פתוחה ${d.days} ימים, ${money(d.opened)}</div></div>`)
     if (r.beerOpen) al.push(`<div class="alert"><span class="pill warn">מס קנייה</span><div class="grow">ב־${r.beerOpen} חשבוניות ב${mLabel(m)} חסרה כמות ליטרים. <a href="#money">לכספים</a></div></div>`)
@@ -724,7 +728,20 @@ const money_ = v => money(v)
 function posKpis() {
   const P = moneyPos(); if (!P) return ''
   const V = p => p ? `על הכנסות ${money(p.out)} · על הוצאות ${money(p.inn)}` : 'אין נתונים'
-  return `<div class="kpis" style="margin-top:10px">${kpi('חייבים לי', money(P.owedToMe), `${P.arN === 1 ? 'חשבונית אחת פתוחה' : P.arN + ' חשבוניות פתוחות'}${P.late ? ', ' + P.late + ' מעל 45 יום' : ''}`, P.late ? 'neg' : '')}${kpi('אני חייב', money(P.iOwe), P.oweTxt)}${kpi('מע״מ ' + P.lastName, money(P.last ? P.last.out - P.last.inn : 0), (P.last ? V(P.last) : '') + ' · הדיווח האחרון, מחושב')}${kpi('מע״מ ' + P.nextName + ' עד היום', money(P.next ? P.next.out - P.next.inn : 0), (P.next ? V(P.next) : '') + ' · צפוי בדיווח הבא, עד ' + P.due)}</div>`
+  return `<div class="kpis" style="margin-top:10px">${kpiAct('arlist', 'כל מה שממתין לתשלום, מסמך מסמך', 'חייבים לי', money(P.owedToMe), `${P.arN === 1 ? 'חשבונית אחת פתוחה' : P.arN + ' חשבוניות פתוחות'}${P.late ? ', ' + P.late + ' מעל 45 יום' : ''}`, P.late ? 'neg' : '')}${kpiAct('owelist', 'מה אני חייב, שורה שורה', 'אני חייב', money(P.iOwe), P.oweTxt)}${kpi('מע״מ ' + P.lastName, money(P.last ? P.last.out - P.last.inn : 0), (P.last ? V(P.last) : '') + ' · הדיווח האחרון, מחושב')}${kpi('מע״מ ' + P.nextName + ' עד היום', money(P.next ? P.next.out - P.next.inn : 0), (P.next ? V(P.next) : '') + ' · צפוי בדיווח הבא, עד ' + P.due)}</div>`
+}
+function arModal() {
+  if (!FIN) return
+  const ar = FIN.ar, bill = ar.filter(d => d.billed), deal = ar.filter(d => !d.billed)
+  const row = d => `<tr><td>${esc(d.client)}</td><td>${esc(d.typeName)} <span class="t">${esc(d.number)}</span></td><td class="t">${dHe(d.date)}</td><td class="n${d.days > 45 ? ' neg' : ''}">${d.days}</td><td class="n">${money(d.opened)}</td><td>${d.pdf ? `<a class="small" href="${esc(d.pdf)}" target="_blank" rel="noopener">PDF</a>` : ''}</td></tr>`
+  const tbl = (xs, empty) => `<div class="card scroll"><table class="t2"><thead><tr><th>לקוח</th><th>מסמך</th><th>תאריך</th><th class="n">ימים</th><th class="n">פתוח</th><th></th></tr></thead><tbody>${xs.map(row).join('') || `<tr><td colspan="6" class="mute">${empty}</td></tr>`}</tbody></table></div>`
+  openM(() => `<h2>ממתין לתשלום: ${money(sum(bill, d => d.opened))}</h2><p class="mute">חשבוניות מס שלא נסגרו בקבלה, מהוותיקה לחדשה. כולל מע״מ. מעל 45 יום באדום.</p>${tbl(bill, 'אין חשבוניות פתוחות.')}
+   ${deal.length ? `<h2 style="margin-top:14px">ועוד בחשבונות עסקה: ${money(sum(deal, d => d.opened))}</h2><p class="mute">דרישות תשלום שעוד לא הופקה להן חשבונית מס.</p>${tbl(deal, '')}` : ''}<p class="small mute">לקוח ששילם: מפיקים לו קבלה במורנינג מתוך החשבונית, והיא יורדת מכאן.</p>`)
+}
+function oweModal() {
+  if (!F) return
+  const unpaid = (F.expenses || []).filter(e => e.paid === false && e.total > 0), cards = (F.accounts || []).filter(a => a.kind === 'card' && a.balance > 0)
+  openM(() => `<h2>אני חייב: ${money(sum(cards, a => a.balance) + sum(unpaid, e => e.total))}</h2><div class="list" style="margin-top:8px">${cards.map(a => `<div class="li"><span class="grow">${esc(a.name)}, יורד ב־${a.chargeDay || 20} לחודש</span>${money(a.balance)}</div>`).join('')}${unpaid.map(e => `<div class="li"><span class="grow">${esc(e.supplier)} ${esc(e.number)} · ${dHe(e.date)}</span>${money(e.total)}</div>`).join('')}${!cards.length && !unpaid.length ? '<p class="mute">אין חובות פתוחים שהאפליקציה רואה.</p>' : ''}</div><p class="small mute">הכרטיס: היתרה לחיוב הבא${F.accounts ? '' : ' (לא נטענה ממורנינג)'}. הוצאות: מה שרשום במורנינג כלא שולם. טיוטות שעוד לא אושרו לא נספרות.</p>`)
 }
 function moneyPos() {
   if (!FIN || !F) return null
@@ -776,27 +793,50 @@ function vStock() {
   <div class="sec"><h2>תנועות אחרונות</h2><div class="card scroll">${moves.length ? `<table class="t2"><thead><tr><th>תאריך</th><th>מוצר</th><th>סוג</th><th class="n">כמות</th><th></th></tr></thead><tbody>${moves.map(m => `<tr><td class="t">${dHe(m.at)}</td><td>${esc(prodName(S.products[m.productId]))}</td><td>${{ packaging: 'אריזה', adjust: 'תיקון', delivery: 'מסירה' }[m.kind] || ''}${m.orderId && S.orders[m.orderId] ? ' · הזמנה ' + S.orders[m.orderId].no : ''}${m.note ? ' · ' + esc(m.note) : ''}</td><td class="n">${int(m.qty)}</td><td>${m.kind !== 'delivery' ? `<button class="linkbtn" data-act="movedel" data-id="${esc(m.id)}">מחיקה</button>` : ''}</td></tr>`).join('')}</tbody></table>` : '<p class="mute" style="margin:0">עוד אין תנועות. מתחילים עם "אריזה" או "תיקון מלאי" כדי להזין את מה שיש היום.</p>'}</div></div>`
 }
 
+// The period on the money tab: a month, a quarter, a year, since the start, or dates of one's own.
+const FIN_START = '2026-10-01'
+function finPer() {
+  const k = SEL.mp || 'm:' + finMonth(), today = S.today, end = (y, mm) => new Date(Date.UTC(y, mm, 0)).toISOString().slice(0, 10)
+  if (k.startsWith('m:')) { const mo = k.slice(2), [y, mm] = mo.split('-').map(Number); return { k, month: mo, from: mo + '-01', to: end(y, mm), label: mLabel(mo) + (mo === today.slice(0, 7) ? ' עד היום' : '') } }
+  if (k.startsWith('q:')) { const [y, q] = k.slice(2).split('-').map(Number), a = (q - 1) * 3 + 1; return { k, from: `${y}-${String(a).padStart(2, '0')}-01`, to: end(y, a + 2), label: `רבעון ${q} ${y} (${HM[a - 1]}–${HM[a + 1]})` } }
+  if (k.startsWith('y:')) { const y = +k.slice(2); return { k, from: `${y}-01-01`, to: `${y}-12-31`, label: `שנת ${y}` } }
+  if (k === 'all') return { k, from: FIN_START, to: today, label: 'מאז ההקמה' }
+  const f = dOk(SEL.cf) ? SEL.cf : today.slice(0, 7) + '-01', t = dOk(SEL.ct) ? SEL.ct : today
+  return { k: 'c', from: f <= t ? f : t, to: f <= t ? t : f, label: 'תאריכים לבחירה', custom: true }
+}
+const dOk = x => /^\d{4}-\d{2}-\d{2}$/.test(String(x || ''))
+function perSel(P) {
+  const ms = FIN.monthly.map(x => x.month).reverse(), qs = [...new Set(ms.map(m => m.slice(0, 4) + '-' + Math.ceil(+m.slice(5) / 3)))], ys = [...new Set(ms.map(m => m.slice(0, 4)))]
+  const o = (v, l) => `<option value="${v}"${v === P.k ? ' selected' : ''}>${esc(l)}</option>`
+  return `<select id="mpsel" style="width:auto"><optgroup label="חודש">${ms.map(m => o('m:' + m, mLabel(m))).join('')}</optgroup><optgroup label="רבעון">${qs.map(q => o('q:' + q, `רבעון ${q.slice(5)} ${q.slice(0, 4)}`)).join('')}</optgroup><optgroup label="שנה">${ys.map(y => o('y:' + y, 'שנת ' + y)).join('')}</optgroup><optgroup label="עוד">${o('all', 'מאז ההקמה')}${o('c', 'תאריכים לבחירה…')}</optgroup></select>${P.custom ? `<input type="date" id="mpfrom" value="${P.from}" style="width:auto"><input type="date" id="mpto" value="${P.to}" style="width:auto">` : ''}`
+}
 function vMoney() {
   const note = finNote()
   if (!FIN) return `<div class="hd"><h1>כספים</h1></div>${note || '<div class="note">טוען…</div>'}`
-  const m = finMonth(), r = FIN.monthly.find(x => x.month === m) || {}, ms = FIN.monthly
+  const P = finPer(), m = P.month || finMonth(), r = FIN.agg(P.from, P.to), ms = FIN.monthly
+  const inD = ds => !!ds && ds >= P.from && ds <= P.to, inM = x => !!x && x >= P.from.slice(0, 7) && x <= P.to.slice(0, 7)
   const mx = Math.max(1, ...ms.map(x => Math.max(x.income, x.costs)))
-  const cats = Object.entries(FIN.cat).filter(([k, v]) => k.startsWith(m + '|') && v).map(([k, v]) => [k.slice(8), v]).sort((a, b) => b[1] - a[1]), cmx = Math.max(1, ...cats.map(c => c[1]))
-  const tax = FIN.tax.filter(t => t.month === m), pay = (F.payroll || []).filter(p => p.month === m), exp = (F.expenses || []).filter(e => e.month === m).sort((a, b) => (a.date < b.date ? -1 : 1))
-  const arT = sum(FIN.ar.filter(d => d.billed), d => d.opened), unb = sum(FIN.ar.filter(d => !d.billed), d => d.opened), miss = FIN.missing(m)
+  const tax = FIN.tax.filter(t => inD(t.date)), pay = (F.payroll || []).filter(p => inM(p.month)), exp = (F.expenses || []).filter(e => inD(e.date)).sort((a, b) => (a.date < b.date ? -1 : 1))
+  const cm = {}; const addc = (c, a) => { cm[c] = (cm[c] || 0) + a }
+  for (const e of exp) if (e.category !== 'פקדון') addc(e.category, +e.exVat || 0)
+  for (const t of tax) addc('מס קנייה על בירה (מחושב)', t.tax)
+  for (const p of pay) addc('שכר עובדי מבשלה (מהאפליקציה)', +p.total || 0)
+  for (const x of FIN.man.filter(x => inM(x.month))) addc((x.item || 'אחר') + ' (ידני)', +x.amount || 0)
+  const cats = Object.entries(cm).filter(([, v]) => v).sort((a, b) => b[1] - a[1]), cmx = Math.max(1, ...cats.map(c => c[1]))
+  const arT = sum(FIN.ar.filter(d => d.billed), d => d.opened), unb = sum(FIN.ar.filter(d => !d.billed), d => d.opened), miss = P.month ? FIN.missing(P.month) : []
   const curRate = rateFor(S.today.slice(0, 7)), when = new Date(F.at)
-  return `<div class="hd"><h1>כספים</h1><span class="sp"></span><select id="msel" style="width:auto">${ms.slice().reverse().map(x => `<option value="${x.month}"${x.month === m ? ' selected' : ''}>${mLabel(x.month)}</option>`).join('')}</select><button class="btn sm" data-act="finreload">רענון ממורנינג</button></div>
-  ${note}<p class="small mute" style="margin-top:-6px">הכול בלי מע״מ. הכנסה נרשמת רק כשיש קבלה על חשבונית מס, בחודש הקבלה. עודכן ממורנינג ב־${when.getHours()}:${String(when.getMinutes()).padStart(2, '0')}.</p>
+  return `<div class="hd"><h1>כספים</h1><span class="sp"></span>${perSel(P)}<button class="btn sm" data-act="finreload">רענון ממורנינג</button></div>
+  ${note}<p style="margin:-6px 0 8px"><b>${esc(P.label)}</b> <span class="small mute">${dHe(P.from)} עד ${dHe(P.to > S.today ? S.today : P.to)}</span></p><p class="small mute" style="margin-top:-6px">הכול בלי מע״מ. הכנסה נרשמת רק כשיש קבלה על חשבונית מס, בחודש הקבלה. עודכן ממורנינג ב־${when.getHours()}:${String(when.getMinutes()).padStart(2, '0')}.</p>
   ${miss.length ? `<div class="warnbox"><b>עוד לא נרשמו לחודש הזה:</b> ${esc(miss.join(', '))}. עד שיירשמו, התוצאה כאן גבוהה מהאמת.</div>` : ''}
   ${F.payrollError ? `<div class="warnbox">${esc(F.payrollError)}</div>` : ''}
-  <div class="kpis">${kpiGo('הכנסות (קבלות)', money(r.income), `${r.docs || 0} חשבוניות שולמו · חויבו החודש ${money(r.invoiced)}`)}${kpiGo('הוצאות', money(r.costs), `מורנינג ${money(r.costsMorning)} · מס קנייה ${money(r.beerTax)} · שכר מבשלה ${money(r.payroll)} · ידני ${money(r.costsManual)}`)}${kpi('תוצאה', money(r.profit), r.income ? 'שיעור ' + pct(r.profit / r.income) : '', r.profit < 0 ? 'neg' : '')}${kpi('ליטרי בירה', int(r.liters), `מחיר ממוצע בחביות ${money1(r.ppl)} · אחרי מס ${money1(r.pplNet)}`)}${kpi('ממתין לתשלום', money(arT), `ועוד ${money(unb)} בחשבונות עסקה`)}</div>
-  <div class="g2"><div class="card"><h2>הכנסות מול הוצאות</h2><div class="trend">${ms.map(x => `<div class="mo${x.month === m ? ' sel' : ''}" data-act="msel" data-id="${x.month}"><b class="${x.profit < 0 ? 'neg' : ''}">${x.income || x.costs ? nf0.format(Math.round(x.profit / 1000)) + 'K' : ''}</b><div class="pair"><i style="height:${x.income / mx * 100}%" title="הכנסות"></i><i class="c" style="height:${x.costs / mx * 100}%" title="הוצאות"></i></div><small>${HM[+x.month.slice(5) - 1]}</small></div>`).join('')}</div><p class="small mute">ירוק: הכנסות. אפור: הוצאות. המספר מעל: התוצאה באלפי ₪.</p></div>
-  <div class="card"><h2>לאן הלך הכסף</h2><div class="bars">${cats.map(([c, v]) => `<div class="bar2"><span>${esc(c)}</span><i class="${/\(ידני\)$/.test(c) ? 'm' : ''}" style="width:${Math.max(2, v / cmx * 100)}%"></i>${money(v)}</div>`).join('') || '<p class="mute">אין הוצאות בחודש הזה.</p>'}</div></div></div>
-  <div class="sec"><h2>מס קנייה על בירה</h2><p>ב${mLabel(m)} נמכרו <b>${int(r.liters)}</b> ליטר. לפי <span class="t">${nf2.format(r.rate || curRate)} ₪</span> לליטר, המס הוא <b>${money(r.beerTax)}</b>.</p>
-   <div class="card scroll"><table class="t2"><thead><tr><th>תאריך</th><th>חשבונית</th><th>לקוח</th><th class="n">ליטרים</th><th>איך חושב</th><th class="n">מס</th><th></th></tr></thead><tbody>${tax.map(t => `<tr><td class="t">${dHe(t.date)}</td><td class="t">${esc(t.number)}</td><td>${esc(t.client)}</td><td class="n">${t.open && !t.liters ? '—' : int(t.liters)}</td><td class="${t.open ? 'neg' : ''}">${t.open ? 'חסרה כמות: ' + esc(t.unknown) : esc(t.how) + (t.note ? ' · ' + esc(t.note) : '')}</td><td class="n">${money(t.tax)}</td><td>${t.fixed ? `<button class="linkbtn" data-act="litclear" data-id="${esc(t.id)}">ביטול התיקון</button>` : `<button class="linkbtn" data-act="lit" data-id="${esc(t.id)}">${t.open ? 'הזנת כמות' : 'תיקון'}</button>`}</td></tr>`).join('') || '<tr><td colspan="7" class="mute">אין בחודש הזה חשבוניות מס שנמכרה בהן בירה.</td></tr>'}</tbody></table></div>
+  <div class="kpis">${kpiGo('הכנסות (קבלות)', money(r.income), `${r.docs || 0} חשבוניות שולמו · חויבו ${P.month ? 'החודש' : 'בתקופה'} ${money(r.invoiced)}`)}${kpiGo('הוצאות', money(r.costs), `מורנינג ${money(r.costsMorning)} · מס קנייה ${money(r.beerTax)} · שכר מבשלה ${money(r.payroll)} · ידני ${money(r.costsManual)}`)}${kpi('תוצאה', money(r.profit), r.income ? 'שיעור ' + pct(r.profit / r.income) : '', r.profit < 0 ? 'neg' : '')}${kpi('ליטרי בירה', int(r.liters), `מחיר ממוצע בחביות ${money1(r.ppl)} · אחרי מס ${money1(r.pplNet)}`)}${kpiAct('arlist', 'כל מה שממתין לתשלום, מסמך מסמך', 'ממתין לתשלום', money(arT), `ועוד ${money(unb)} בחשבונות עסקה`)}</div>
+  <div class="g2"><div class="card"><h2>הכנסות מול הוצאות</h2><div class="trend">${ms.map(x => `<div class="mo${inM(x.month) ? ' sel' : ''}" data-act="msel" data-id="${x.month}"><b class="${x.profit < 0 ? 'neg' : ''}">${x.income || x.costs ? nf0.format(Math.round(x.profit / 1000)) + 'K' : ''}</b><div class="pair"><i style="height:${x.income / mx * 100}%" title="הכנסות"></i><i class="c" style="height:${x.costs / mx * 100}%" title="הוצאות"></i></div><small>${HM[+x.month.slice(5) - 1]}</small></div>`).join('')}</div><p class="small mute">ירוק: הכנסות. אפור: הוצאות. המספר מעל: התוצאה באלפי ₪.</p></div>
+  <div class="card"><h2>לאן הלך הכסף</h2><div class="bars">${cats.map(([c, v]) => `<div class="bar2"><span>${esc(c)}</span><i class="${/\(ידני\)$/.test(c) ? 'm' : ''}" style="width:${Math.max(2, v / cmx * 100)}%"></i>${money(v)}</div>`).join('') || '<p class="mute">אין הוצאות בתקופה הזו.</p>'}</div></div></div>
+  <div class="sec"><h2>מס קנייה על בירה</h2><p>ב${P.month ? mLabel(m) : 'תקופה'} נמכרו <b>${int(r.liters)}</b> ליטר. לפי <span class="t">${nf2.format(r.rate || curRate)} ₪</span> לליטר, המס הוא <b>${money(r.beerTax)}</b>.</p>
+   <div class="card scroll"><table class="t2"><thead><tr><th>תאריך</th><th>חשבונית</th><th>לקוח</th><th class="n">ליטרים</th><th>איך חושב</th><th class="n">מס</th><th></th></tr></thead><tbody>${tax.map(t => `<tr><td class="t">${dHe(t.date)}</td><td class="t">${esc(t.number)}</td><td>${esc(t.client)}</td><td class="n">${t.open && !t.liters ? '—' : int(t.liters)}</td><td class="${t.open ? 'neg' : ''}">${t.open ? 'חסרה כמות: ' + esc(t.unknown) : esc(t.how) + (t.note ? ' · ' + esc(t.note) : '')}</td><td class="n">${money(t.tax)}</td><td>${t.fixed ? `<button class="linkbtn" data-act="litclear" data-id="${esc(t.id)}">ביטול התיקון</button>` : `<button class="linkbtn" data-act="lit" data-id="${esc(t.id)}">${t.open ? 'הזנת כמות' : 'תיקון'}</button>`}</td></tr>`).join('') || '<tr><td colspan="7" class="mute">אין בתקופה הזו חשבוניות מס שנמכרה בהן בירה.</td></tr>'}</tbody></table></div>
    <p class="small mute">בירה לפי ליטר לפי הכמות, בקבוקים ופחיות לפי 330 מ״ל, חבית לפי ${F.settings.kegLiters || 20} ליטר. התעריף מ${mLabel(Object.keys(F.rates).sort().pop() || '2026-10')}: <span class="t">${nf2.format(curRate)} ₪</span> לליטר. <button class="linkbtn" data-act="rate">עדכון תעריף</button></p></div>
-  <div class="sec"><h2>שכר עובדי המבשלה</h2><div class="card scroll"><table class="t2"><thead><tr><th>עובד</th><th>סוג שכר</th><th class="n">שעות</th><th class="n">שכר</th><th class="n">נסיעות</th><th class="n">סה״כ</th></tr></thead><tbody>${pay.map(p => `<tr><td>${esc(p.employee)}</td><td>${p.pay_type === 'monthly' ? 'משכורת חודשית' : 'לפי שעה'}</td><td class="n">${p.hours ? nf1.format(p.hours) : '—'}</td><td class="n">${money(p.wage)}</td><td class="n">${p.travel ? money(p.travel) : '—'}</td><td class="n">${money(p.total)}</td></tr>`).join('') || '<tr><td colspan="6" class="mute">אין בחודש הזה עובדים שהתפקיד העיקרי שלהם "מבשלה" באפליקציית הפאב.</td></tr>'}</tbody></table></div><p class="small mute">מאפליקציית משמרות הפאב: ברוטו ונסיעות, לפני עלויות מעסיק.</p></div>
-  <div class="sec"><h2>כל ההוצאות ממורנינג</h2><div class="card scroll"><table class="t2"><thead><tr><th>תאריך</th><th>ספק</th><th>סוג</th><th class="n">סכום</th></tr></thead><tbody>${exp.map(e => `<tr><td class="t">${dHe(e.date)}</td><td>${esc(e.supplier)}</td><td>${e.category === 'פקדון' ? 'פקדון (לא נספר)' : esc(e.category)}</td><td class="n">${money(e.exVat)}</td></tr>`).join('') || '<tr><td colspan="4" class="mute">אין הוצאות במורנינג בחודש הזה.</td></tr>'}</tbody></table></div></div>
+  <div class="sec"><h2>שכר עובדי המבשלה</h2><div class="card scroll"><table class="t2"><thead><tr><th>עובד</th><th>סוג שכר</th><th class="n">שעות</th><th class="n">שכר</th><th class="n">נסיעות</th><th class="n">סה״כ</th></tr></thead><tbody>${pay.map(p => `<tr><td>${esc(p.employee)}</td><td>${p.pay_type === 'monthly' ? 'משכורת חודשית' : 'לפי שעה'}</td><td class="n">${p.hours ? nf1.format(p.hours) : '—'}</td><td class="n">${money(p.wage)}</td><td class="n">${p.travel ? money(p.travel) : '—'}</td><td class="n">${money(p.total)}</td></tr>`).join('') || '<tr><td colspan="6" class="mute">אין בתקופה הזו עובדים שהתפקיד העיקרי שלהם "מבשלה" באפליקציית הפאב.</td></tr>'}</tbody></table></div><p class="small mute">מאפליקציית משמרות הפאב: ברוטו ונסיעות, לפני עלויות מעסיק.</p></div>
+  <div class="sec"><h2>כל ההוצאות ממורנינג</h2><div class="card scroll"><table class="t2"><thead><tr><th>תאריך</th><th>ספק</th><th>סוג</th><th class="n">סכום</th></tr></thead><tbody>${exp.map(e => `<tr><td class="t">${dHe(e.date)}</td><td>${esc(e.supplier)}</td><td>${e.category === 'פקדון' ? 'פקדון (לא נספר)' : esc(e.category)}</td><td class="n">${money(e.exVat)}</td></tr>`).join('') || '<tr><td colspan="4" class="mute">אין הוצאות במורנינג בתקופה הזו.</td></tr>'}</tbody></table></div></div>
   <div class="sec"><h2>עלויות שלא עוברות במורנינג</h2><form class="card f2" data-form="manual" style="align-items:end"><label>חודש<select name="month">${ms.slice().reverse().map(x => `<option value="${x.month}"${x.month === m ? ' selected' : ''}>${mLabel(x.month)}</option>`).join('')}</select></label><label>סוג<select name="item"><option>שכר</option><option>מאלט, כשות ושמרים (נפתלי)</option><option>חשמל</option><option>מים</option><option>ביטוח</option><option>רכב ודלק</option><option>ארנונה</option><option>אחר</option></select></label><label>סכום בלי מע״מ<input name="amount" type="number" min="1" step="1" inputmode="numeric" required></label><label>הערה<input name="note" maxlength="80"></label><button class="btn">הוספה</button></form>
    ${FIN.man.length ? `<div class="card scroll" style="margin-top:10px"><table class="t2"><tbody>${FIN.man.slice().sort((a, b) => (a.month < b.month ? 1 : -1)).map(x => `<tr><td>${mLabel(x.month)}</td><td>${esc(x.item)}</td><td class="n">${money(x.amount)}</td><td>${esc(x.note || '')}</td><td><button class="linkbtn" data-act="mandel" data-id="${esc(x.id)}">מחיקה</button></td></tr>`).join('')}</tbody></table></div>` : ''}</div>
   <div class="g2 sec"><div><h2 style="margin-bottom:10px">ממתינים לתשלום</h2><div class="card scroll"><table class="t2"><thead><tr><th>לקוח</th><th>מסמך</th><th class="n">ימים</th><th class="n">פתוח</th></tr></thead><tbody>${FIN.ar.map(d => `<tr><td>${esc(d.client)}</td><td>${esc(d.typeName)} ${esc(d.number)}</td><td class="n${d.days > 45 ? ' neg' : ''}">${d.days}</td><td class="n">${money(d.opened)}</td></tr>`).join('') || '<tr><td colspan="4" class="mute">אין מסמכים פתוחים.</td></tr>'}</tbody></table></div><p class="small mute">כולל מע״מ. לקוח ששילם: מפיקים לו קבלה במורנינג מתוך החשבונית, והכסף נכנס להכנסות.</p></div>
@@ -930,7 +970,7 @@ const A = {
   close: () => closeM(), reload: () => load(), logout: () => logout(),
   order: (id) => orderModal(id), ordfor: (id) => { closeAll(); SEL.newCust = id; orderModal(null); SEL.newCust = ''; const cs = document.querySelector('#mbody [name=customerId]'); if (cs) cs.value = id },
   cust: (id) => custModal(id), sup: (id) => supModal(id), prod: (id) => prodModal(id), move: (k) => moveModal(k), user: (id) => userModal(id),
-  of: (k) => { SEL.of = k; draw() }, msel: (m) => { SEL.m = m; draw() },
+  of: (k) => { SEL.of = k; draw() }, msel: (m) => { SEL.m = m; SEL.mp = 'm:' + m; draw() },
   finreload: () => loadFin(true), lit: (id) => litModal(id), rate: () => rateModal(),
   litclear: async (id, b) => { await call('liters', { id, clear: true }, 'התיקון בוטל', b); await loadFin(false) },
   mandel: async (id, b) => { await call('manualdel', { id }, 'נמחק', b); F = null; await loadFin(false) },
@@ -965,6 +1005,8 @@ const A = {
   acctmark: async (k, b) => { if (await call('acctmark', { key: k }, 'סומן כנשלח', b)) loadBooks(false, true) },
   mailfwd: async (id, b) => { if (!armed(b)) return; const j = await call('mailfwd', { id }, '', b); if (j) { toast(`הועבר למורנינג (${j.files} קבצים). הטיוטה תופיע תוך כמה דקות`); loadBooks(false, true) } },
   mailskipm: (id) => skipModal(id),
+  arlist: () => arModal(),
+  owelist: () => oweModal(),
   bankskipm: (id) => bankSkipModal(id),
   bankunskip: async (id, b) => { if (await call('bankskip', { id, undo: true }, 'הסימון בוטל', b)) loadBooks(false, true) },
   mailunskip: async (id, b) => { if (await call('mailskip', { id, undo: true }, 'הסימון בוטל', b)) loadBooks(false, true) },
@@ -989,6 +1031,8 @@ document.addEventListener('click', e => {
 document.addEventListener('change', e => {
   const t = e.target
   if (t.id === 'msel') { SEL.m = t.value; draw(); return }
+  if (t.id === 'mpsel') { SEL.mp = t.value; if (t.value.startsWith('m:')) SEL.m = t.value.slice(2); draw(); return }
+  if (t.id === 'mpfrom' || t.id === 'mpto') { if (dOk(t.value)) { SEL[t.id === 'mpfrom' ? 'cf' : 'ct'] = t.value; draw() } return }
   if (t.id === 'dqsel') { SEL.dq = t.value; draw(); return }
   if (t.id === 'bpsel') { SEL.bp = t.value; draw(); return }
   if (t.id === 'bkall') { SEL.bkall = t.checked; draw(); return }
