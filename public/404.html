@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>מעביר…</title>
+<script>
+// A link pasted into WhatsApp often picks up a stray character (a bracket, a dot, an invisible direction mark), and the
+// address no longer exists. Whatever was meant, open the right app: the management app for anything under /manage.
+(function () {
+  var p = decodeURIComponent(location.pathname || '').toLowerCase()
+  location.replace(p.indexOf('/manage') === 0 || p.indexOf('manage') > -1 ? '/manage/' : '/')
+})()
+</script>
+</head>
+<body style="font-family:system-ui,sans-serif;padding:24px">
+<p>הכתובת לא נמצאה. <a href="/manage/">לאפליקציית הניהול</a> · <a href="/">לאפליקציית הפאב</a></p>
+</body>
+</html>
