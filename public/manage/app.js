@@ -57,7 +57,7 @@ async function load() {
 }
 async function loadFin(force) {
   if (FBUSY) return; FBUSY = true; FERR = ''; draw()
-  try { F = await api('finance' + (force ? '?force=1' : '')); calcFin(); if (force) toast('הנתונים עודכנו ממורנינג') }
+  try { F = await api('finance' + (force ? '?force=1' : '')); F.loadedAt = Date.now(); calcFin(); if (force) toast('הנתונים עודכנו ממורנינג') }
   catch (e) { if (!e.quiet) FERR = e.msg || 'הכספים לא נטענו' }
   finally { FBUSY = false; draw(); paintM() }
 }
@@ -274,7 +274,7 @@ function copyText(t, okMsg) { const manual = () => openM(() => `<h2>העתקה</
 let FIN = null
 function rateFor(m) { const rs = Object.entries(F.rates || {}).filter(([k, v]) => /^\d{4}-\d{2}$/.test(k) && v > 0).sort((a, b) => (a[0] < b[0] ? 1 : -1)); const r = rs.find(([k]) => k <= m); return r ? +r[1] : 2.76 }
 function calcFin() {
-  const inc = F.income || [], exp = F.expenses || [], pay = F.payroll || [], man = Object.entries(F.manual || {}).map(([id, r]) => ({ id, ...r }))
+  const inc = F.income || [], exp = F.expenses || [], bo = F.bankOut || [], pay = F.payroll || [], man = Object.entries(F.manual || {}).map(([id, r]) => ({ id, ...r }))
   const live = d => ![3, 4].includes(+d.status), isInc = d => [305, 320, 330].includes(+d.type) && live(d), sg = d => (+d.type === 330 ? -1 : 1)
   // purchase tax on beer, per tax invoice
   const fix = F.liters || {}
@@ -313,14 +313,16 @@ function calcFin() {
     const rcpt = sum(pp, r => r.exVat), bb = bi ? bi.filter(r => r.counted && inD(r.date)) : [], income = bi ? sum(bb, r => r.exVat) : rcpt, invoiced = sum(ii, d => sg(d) * Math.abs(+d.exVat))
     const kegL = sum(ii, d => sg(d) * (+d.kegLiters || 0)), beer = sum(ii, d => sg(d) * (+d.beerExVat || 0))
     const cm = sum(exp.filter(e => inD(e.date) && e.category !== 'פקדון'), e => e.exVat), cx = sum(man.filter(r => inM(r.month)), r => r.amount)
-    const tx = sum(bt, r => r.tax), py = sum(pay.filter(r => inM(r.month)), r => r.total), costs = cm + cx + tx + py
+    const nd = sum(bo.filter(r => inD(r.date)), r => r.amount)
+    const tx = sum(bt, r => r.tax), py = sum(pay.filter(r => inM(r.month)), r => r.total), costs = cm + nd + cx + tx + py
     const ppl = kegL ? r2(beer / kegL) : null, rate = rateFor(to.slice(0, 7))
-    return { from, to, income: r2(income), incomeRcpt: r2(rcpt), incN: bb.length, incIn: r2(sum(bb, r => r.amount)), fromBank: !!bi, invoiced: r2(invoiced), docs: new Set(pp.filter(r => r.invoiceId && r.exVat > 0).map(r => r.invoiceId)).size, costsMorning: r2(cm), costsManual: r2(cx), beerTax: r2(tx), payroll: r2(py), costs: r2(costs), profit: r2(income - costs), liters: r2(sum(bt, r => r.liters)), kegLiters: r2(kegL), ppl, pplNet: ppl != null ? r2(ppl - rate) : null, rate, beerOpen: bt.filter(r => r.open).length }
+    return { from, to, income: r2(income), incomeRcpt: r2(rcpt), incN: bb.length, incIn: r2(sum(bb, r => r.amount)), fromBank: !!bi, invoiced: r2(invoiced), docs: new Set(pp.filter(r => r.invoiceId && r.exVat > 0).map(r => r.invoiceId)).size, costsMorning: r2(cm), costsNoDoc: r2(nd), noDocN: bo.filter(r => inD(r.date)).length, costsManual: r2(cx), beerTax: r2(tx), payroll: r2(py), costs: r2(costs), profit: r2(income - costs), liters: r2(sum(bt, r => r.liters)), kegLiters: r2(kegL), ppl, pplNet: ppl != null ? r2(ppl - rate) : null, rate, beerOpen: bt.filter(r => r.open).length }
   }
   const monthly = months.map(month => ({ month, ...agg(month + '-01', month + '-31') }))
   // categories
   const cat = {}; const addc = (m, c, a) => { const k = m + '|' + c; cat[k] = (cat[k] || 0) + a }
   for (const e of exp) if (e.category !== 'פקדון') addc(e.month, e.category, +e.exVat || 0)
+  for (const r of bo) addc(r.date.slice(0, 7), r.draft ? 'חיובים שהמסמך שלהם עוד טיוטה במורנינג' : 'חיובים בבנק ובכרטיס בלי מסמך במורנינג', +r.amount || 0)
   for (const r of tax) addc(r.month, 'מס קנייה על בירה (מחושב)', r.tax)
   for (const r of pay) addc(r.month, 'שכר עובדי מבשלה (מהאפליקציה)', +r.total || 0)
   for (const r of man) addc(r.month, (r.item || 'אחר') + ' (ידני)', +r.amount || 0)
@@ -474,7 +476,7 @@ function vDeposit() {
 let BK = null, BKERR = '', BKBUSY = false, BKSEND = null
 async function loadBooks(force, quiet) {
   if (BKBUSY) return; BKBUSY = true; BKERR = ''; if (!quiet) draw()
-  try { BK = await api('books' + (force ? '?force=1' : '')); if (force) toast('עודכן ממורנינג ומהתיבה') }
+  try { BK = await api('books' + (force ? '?force=1' : '')); BK.loadedAt = Date.now(); if (force) toast('עודכן ממורנינג ומהתיבה') }
   catch (e) { if (!e.quiet) BKERR = e.msg || 'הדוח לא נטען' }
   finally { BKBUSY = false; draw(); paintM() }
 }
@@ -860,7 +862,7 @@ function vMoney() {
   ${miss.length ? `<div class="warnbox"><b>עוד לא נרשמו לחודש הזה:</b> ${esc(miss.join(', '))}. עד שיירשמו, התוצאה כאן גבוהה מהאמת.</div>` : ''}
   ${F.payrollError ? `<div class="warnbox">${esc(F.payrollError)}</div>` : ''}
   ${FIN.asks.length ? `<div class="card" style="margin-bottom:10px"><h2 style="margin-bottom:8px">${FIN.asks.length === 1 ? 'הפקדה אחת מחכה' : FIN.asks.length + ' הפקדות מחכות'} לאישור שלך</h2>${FIN.asks.map(incAlert).join('')}</div>` : ''}
-  <div class="kpis">${r.fromBank ? kpiAct('inclist', 'כל כסף שנכנס, שורה שורה', 'הכנסות (נכנס לבנק)', money(r.income), `${r.incN} הפקדות · לפי קבלות ${money(r.incomeRcpt)} · חויבו ${money(r.invoiced)}`) : kpiGo('הכנסות (קבלות)', money(r.income), `${r.docs || 0} חשבוניות שולמו · חויבו ${P.month ? 'החודש' : 'בתקופה'} ${money(r.invoiced)}`)}${kpiGo('הוצאות', money(r.costs), `מורנינג ${money(r.costsMorning)} · מס קנייה ${money(r.beerTax)} · שכר מבשלה ${money(r.payroll)} · ידני ${money(r.costsManual)}`)}${kpi('תוצאה', money(r.profit), r.income ? 'שיעור ' + pct(r.profit / r.income) : '', r.profit < 0 ? 'neg' : '')}${kpi('ליטרי בירה', int(r.liters), `מחיר ממוצע בחביות ${money1(r.ppl)} · אחרי מס ${money1(r.pplNet)}`)}${kpiAct('arlist', 'כל מה שממתין לתשלום, מסמך מסמך', 'ממתין לתשלום', money(arT), `ועוד ${money(unb)} בחשבונות עסקה`)}</div>
+  <div class="kpis">${r.fromBank ? kpiAct('inclist', 'כל כסף שנכנס, שורה שורה', 'הכנסות (נכנס לבנק)', money(r.income), `${r.incN} הפקדות · לפי קבלות ${money(r.incomeRcpt)} · חויבו ${money(r.invoiced)}`) : kpiGo('הכנסות (קבלות)', money(r.income), `${r.docs || 0} חשבוניות שולמו · חויבו ${P.month ? 'החודש' : 'בתקופה'} ${money(r.invoiced)}`)}${kpiGo('הוצאות', money(r.costs), `מורנינג ${money(r.costsMorning)}${r.costsNoDoc ? ` · בלי מסמך ${money(r.costsNoDoc)} (${r.noDocN})` : ''} · מס קנייה ${money(r.beerTax)} · שכר מבשלה ${money(r.payroll)} · ידני ${money(r.costsManual)}`)}${kpi('תוצאה', money(r.profit), r.income ? 'שיעור ' + pct(r.profit / r.income) : '', r.profit < 0 ? 'neg' : '')}${kpi('ליטרי בירה', int(r.liters), `מחיר ממוצע בחביות ${money1(r.ppl)} · אחרי מס ${money1(r.pplNet)}`)}${kpiAct('arlist', 'כל מה שממתין לתשלום, מסמך מסמך', 'ממתין לתשלום', money(arT), `ועוד ${money(unb)} בחשבונות עסקה`)}</div>
   <div class="g2"><div class="card"><h2>הכנסות מול הוצאות</h2><div class="trend">${ms.map(x => `<div class="mo${inM(x.month) ? ' sel' : ''}" data-act="msel" data-id="${x.month}"><b class="${x.profit < 0 ? 'neg' : ''}">${x.income || x.costs ? nf0.format(Math.round(x.profit / 1000)) + 'K' : ''}</b><div class="pair"><i style="height:${x.income / mx * 100}%" title="הכנסות"></i><i class="c" style="height:${x.costs / mx * 100}%" title="הוצאות"></i></div><small>${HM[+x.month.slice(5) - 1]}</small></div>`).join('')}</div><p class="small mute">ירוק: הכנסות. אפור: הוצאות. המספר מעל: התוצאה באלפי ₪.</p></div>
   <div class="card"><h2>לאן הלך הכסף</h2><div class="bars">${cats.map(([c, v]) => `<div class="bar2"><span>${esc(c)}</span><i class="${/\(ידני\)$/.test(c) ? 'm' : ''}" style="width:${Math.max(2, v / cmx * 100)}%"></i>${money(v)}</div>`).join('') || '<p class="mute">אין הוצאות בתקופה הזו.</p>'}</div></div></div>
   <div class="sec"><h2>מס קנייה על בירה</h2><p>ב${P.month ? mLabel(m) : 'תקופה'} נמכרו <b>${int(r.liters)}</b> ליטר. לפי <span class="t">${nf2.format(r.rate || curRate)} ₪</span> לליטר, המס הוא <b>${money(r.beerTax)}</b>.</p>
@@ -1122,6 +1124,17 @@ document.addEventListener('submit', e => {
 const _loadFin = loadFin
 function onHash() { const h = location.hash.slice(1); view = TABS.some(([k]) => k === h) ? h : 'home'; draw(); if (S && ME().finance && S.morning.configured && !F && !FBUSY && view !== 'stock' && view !== 'settings') _loadFin(false); if (S && ME().finance && view === 'deposit' && !DEPBUSY) loadDep(false, !!DEP); if (S && ME().finance && S.morning.configured && view === 'books' && !BKBUSY) loadBooks(false, !!BK) }
 window.addEventListener('hashchange', onHash)
+// Morning changes while the app stays open (a receipt, an approved expense): what is on screen is read again when the
+// app comes back to the front, and every 5 minutes while it is in front, unless Ben is in the middle of typing.
+function freshen() {
+  if (!S || !ME().finance || !S.morning.configured || document.visibilityState !== 'visible' || M.length) return
+  const a = document.activeElement; if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return
+  const old = x => x && Date.now() - (x.loadedAt || 0) > 4 * 60e3
+  if (old(F) && !FBUSY) _loadFin(false)
+  if (old(BK) && !BKBUSY && view === 'books') loadBooks(false, true)
+}
+document.addEventListener('visibilitychange', freshen)
+setInterval(freshen, 5 * 60e3)
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && M.length) closeM() })
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('/manage/sw.js', { scope: '/manage/' }).catch(() => {})
 view = (location.hash.slice(1) && TABS.some(([k]) => k === location.hash.slice(1))) ? location.hash.slice(1) : 'home'
