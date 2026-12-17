@@ -6,7 +6,7 @@ import crypto from 'node:crypto'
 import { payByRole, pubSales, notify, useStore as usePubStore } from './api.mjs'
 import { detect, count as depositCount, cfgOf, dueItems, quarterlyXlsx, annualXlsx, qRange, MATS } from '../lib/deposit.mjs'
 import { matchMail, ACCT_DOC, paidWithoutInvoice } from '../lib/books.mjs'
-import { matchCharges, normTx, matchIncome } from '../lib/bank.mjs'
+import { matchCharges, normTx, matchIncome, receiptsDue, receiptBody } from '../lib/bank.mjs'
 import { scanMail, mailFiles, sendMails, testMail, mailError, sentReport, msgKey } from '../lib/mail.mjs'
 
 const TZ = 'Asia/Jerusalem'
@@ -802,8 +802,10 @@ async function gather(force) {
     g ? mailScan(g, cfg, force).catch(e => { console.error('mail scan', e); mailErr = mailError(e); return null }) : Promise.resolve(null),
     (async () => { try { usePubStore(pubStore()); pub = await pubSales(START, todayIL()) } catch (e) { console.error('pub sales', e); pubError = 'מכירות הפאב לא נטענו מאפליקציית הפאב' } })(),
   ])
-  let bank = null, bankError = '', bankOff = '', inc = null
+  let bank = null, bankError = '', bankOff = '', inc = null, rcpt = []
   try { const ob = await obCache(force, m.biz); bank = bankOf(ob, m, drafts, A.bankSkip || {}); const [dec, st] = await Promise.all([read('fin/incdec'), read('settings')]); inc = incomeOf(ob, m, dec || {}, (st || {}).vatRate) } catch (e) { console.error('bank', e); if (e instanceof HttpError && e.status === 403) bankOff = e.message; else bankError = (e && e.message) || 'הבנק והכרטיס לא נטענו ממורנינג' }
+  // a deposit that paid an open tax invoice: the receipt to issue
+  if (inc && bank) rcpt = receiptsDue(inc.rows, bank.rows.filter(r => r.dir === 'in'), m.income, A.bankSkip || {}, rcptDone(A))
   let mails = []
   if (mc) {
     const items = [...drafts.map(d => ({ key: 'r:' + d.id, created: d.created, number: d.number, supplier: d.supplier, date: d.date })), ...m.expenses.map(e => ({ key: 'e:' + e.id, created: e.created, number: e.number, supplier: e.supplier, date: e.date }))]
@@ -815,7 +817,7 @@ async function gather(force) {
       skip: (A.skip || {})[x.id] || null, appFwd: (A.fwd || {})[x.id] || null,
     })).sort((a, b) => b.at - a.at)
   }
-  return { A, cfg, g, m, drafts, draftsError, mc, mails, mailErr, pub, pubError, bank, bankError, bankOff, inc, auto: auto || {} }
+  return { A, cfg, g, m, drafts, draftsError, mc, mails, mailErr, pub, pubError, bank, bankError, bankOff, inc, rcpt, auto: auto || {} }
 }
 const dealsOf = income => paidWithoutInvoice(income).map(x => ({ id: x.deal.id, number: x.deal.number, client: x.deal.client, date: x.deal.date, total: x.deal.total, receipts: x.receipts.map(r => ({ id: r.id, number: r.number, date: r.date, total: r.total })) }))
 async function books(sess, url) {
@@ -826,7 +828,7 @@ async function books(sess, url) {
     gmail: { configured: !!D.g, user: D.g ? D.g.user : '', error: D.mailErr, at: D.mc ? D.mc.at : 0 },
     docs: D.m.income, expenses: D.m.expenses, drafts: D.drafts, draftsError: D.draftsError, mails: D.mails,
     sent: D.A.sent || {}, items: D.A.items || {}, deals: dealsOf(D.m.income), pub: D.pub, pubError: D.pubError,
-    bank: D.bank, bankError: D.bankError, bankOff: D.bankOff, bankSince: au.bankSince || 0,
+    bank: D.bank, bankError: D.bankError, bankOff: D.bankOff, bankSince: au.bankSince || 0, receipts: D.rcpt || [], rcptDone: D.A.rcpt || {},
     auto: { on: !!au.since, since: au.since || 0, base: au.base || {}, run: au.run || null, push: au.push || null, log: (au.log || []).slice(-80).reverse() },
   }
 }
@@ -924,6 +926,35 @@ async function bankSkip(sess, b) {
   const why = BANK_WHY[b.why] ? BANK_WHY[b.why] : BANK_WHY.nodoc
   await mutate(ACCT, d => { d.bankSkip = d.bankSkip || {}; if (b.undo) { if (!d.bankSkip[id]) return undefined; delete d.bankSkip[id] } else d.bankSkip[id] = { why, note: clean(b.note, 80), by: sess.name, at: Date.now() }; return d })
 }
+// receipts the app issued, by deposit id; one still being issued counts for 3 minutes, then it may be tried again
+const rcptDone = A => Object.fromEntries(Object.entries(A.rcpt || {}).filter(([, x]) => x && (!x.pending || Date.now() - x.at < 3 * 60e3)))
+// Issue the receipt the app suggested for a deposit that paid an open tax invoice. The suggestion is computed again here
+// from Morning and the bank, so what is issued is what the app saw; Ben may change only the date and the description.
+async function issueReceipt(sess, b) {
+  finGuard(sess)
+  const id = clean(b.id, 80); if (!/^[A-Za-z0-9_-]{6,80}$/.test(id)) bad('תנועה לא תקינה')
+  const date = clean(b.date, 10); if (!dOK(date) || date > todayIL()) bad('תאריך הקבלה לא תקין')
+  const A0 = (await read(ACCT)) || {}, was = (A0.rcpt || {})[id]
+  if (was && !was.pending) bad('על התשלום הזה כבר הופקה קבלה מהאפליקציה (' + was.number + ')', 409)
+  const m = await morningCache(true), ob = await obCache(false, m.biz), st = (await read('settings')) || {}
+  const inc = incomeOf(ob, m, (await read('fin/incdec')) || {}, st.vatRate), bank = bankOf(ob, m, [], A0.bankSkip || {})
+  const s = receiptsDue(inc.rows, bank.rows.filter(r => r.dir === 'in'), m.income, A0.bankSkip || {}, rcptDone(A0)).find(x => x.id === id)
+  if (!s) bad('ההצעה כבר לא בתוקף: אולי כבר הופקה קבלה, או שהחשבונית נסגרה. מרעננים את הדוח', 409)
+  const cust = Object.values((await read('customers')) || {}).find(c => c.morningId && c.morningId === s.clientId)
+  const emails = cust && emailOk(cust.email) ? [cust.email] : []
+  if (b.send && !emails.length) bad('ללקוח אין כתובת מייל באפליקציה. מבטלים את השליחה, או מוסיפים לו מייל')
+  // taken first, so two clicks cannot issue two receipts
+  let mine = false
+  await mutate(ACCT, d => { d.rcpt = d.rcpt || {}; if (rcptDone(d)[id]) return undefined; d.rcpt[id] = { pending: true, at: Date.now(), by: sess.name }; mine = true; return d })
+  if (!mine) bad('הקבלה כבר בהפקה', 409)
+  let j
+  try { j = await morning('/documents', receiptBody(s, { date, description: clean(b.description, 200), send: !!b.send, emails })) }
+  catch (e) { await mutate(ACCT, d => { if (d.rcpt && d.rcpt[id] && d.rcpt[id].pending) { delete d.rcpt[id]; return d } return undefined }); throw e }
+  const rec = { docId: String(j.id || ''), number: String(j.number ?? ''), at: Date.now(), by: sess.name, amount: s.amount, invoices: s.invoices.map(x => x.number) }
+  await mutate(ACCT, d => { d.rcpt = d.rcpt || {}; d.rcpt[id] = rec; return d })
+  await Promise.all(['cache/morning', 'cache/bank'].map(k => store().delete(k).catch(() => {})))
+  return { number: rec.number, pdf: (j.url && (j.url.he || j.url.origin)) || '' }
+}
 // Ben's answer on a deposit: income or not (and he can change an automatic call the same way).
 async function incDecide(sess, b) {
   finGuard(sess)
@@ -999,7 +1030,7 @@ const ilsT = v => nis0.format(Math.abs(+v || 0)) + ' ₪'
 const docT = d => `${d.typeName} ${d.number}, ${d.client}, ${ilsT(d.total)}`
 const expT = e => `${e.supplier || 'בלי ספק'}${e.number ? ' ' + e.number : ''}, ${ilsT(e.total)}`
 const mailT = x => `${x.fromName || x.from}: "${String(x.subject || '').slice(0, 60)}"`
-const PUSH_T = { start: 'הבדיקה האוטומטית פועלת', new: 'הוצאה חדשה מחכה לאישור במורנינג', sent: 'נשלח לרו״ח ואומת', fail: 'בעיה בדרך לרו״ח', fwd: 'הועבר אוטומטית למורנינג', mail: 'מייל שצריך לבדוק', deal: 'חסרה חשבונית מס', till: 'סגירת קופה חסרה', bank: 'חיוב בלי מסמך במורנינג', bankin: 'כסף נכנס בלי קבלה במורנינג', incask: 'כסף נכנס ולא זוהה: הכנסה?', err: 'תקלה בבדיקה האוטומטית', day: 'סיכום יום, דוח לרו״ח' }
+const PUSH_T = { start: 'הבדיקה האוטומטית פועלת', new: 'הוצאה חדשה מחכה לאישור במורנינג', sent: 'נשלח לרו״ח ואומת', fail: 'בעיה בדרך לרו״ח', fwd: 'הועבר אוטומטית למורנינג', mail: 'מייל שצריך לבדוק', deal: 'חסרה חשבונית מס', till: 'סגירת קופה חסרה', bank: 'חיוב בלי מסמך במורנינג', bankin: 'כסף נכנס בלי קבלה במורנינג', receipt: 'לקוח שילם חשבונית פתוחה: להפיק קבלה', incask: 'כסף נכנס ולא זוהה: הכנסה?', err: 'תקלה בבדיקה האוטומטית', day: 'סיכום יום, דוח לרו״ח' }
 const quiet = h => h >= 23 || h < 7
 // What is still open, in words, for the evening summary (the report counts the same things).
 function openOf(D, au, now) {
@@ -1013,6 +1044,7 @@ function openOf(D, au, now) {
   n(((pub && pub.missing) || []).length, 'יום אחד בלי סגירת קופה', 'ימים בלי סגירת קופה')
   n(Object.keys(A.items || {}).length, 'דבר אחד שנרשם כחסר', 'דברים שנרשמו כחסרים')
   if (D.inc) n(D.inc.rows.filter(r => r.st === 'ask').length, 'הפקדה אחת לאישור כהכנסה', 'הפקדות לאישור כהכנסה')
+  n((D.rcpt || []).length, 'קבלה אחת להפיק על חשבונית ששולמה', 'קבלות להפיק על חשבוניות ששולמו')
   if (D.bank) { const b = D.bank.rows.filter(r => r.st === 'open'); n(b.filter(r => r.dir === 'out').length, 'חיוב אחד בלי מסמך', 'חיובים בלי מסמך'); n(b.filter(r => r.dir === 'in').length, 'כסף שנכנס בלי קבלה', 'הפקדות בלי קבלה') }
   return o
 }
@@ -1053,7 +1085,9 @@ export async function check({ now = Date.now(), push = notify } = {}) {
     if (D.bank) {
       if (!au.bankSince) { au.bankSince = now; add('start', 'מעכשיו כל חיוב בכרטיס או בבנק, וכל כסף שנכנס לבנק, צריך מסמך במורנינג. מה שאין לו מסמך מגיע כהתראה.') }
       const from = dayIL(au.bankSince - 3 * 864e5) // the card reports a charge a day or two after it is made
-      for (const r of D.bank.rows) if (r.st === 'open' && r.date >= from) add(r.dir === 'in' ? 'bankin' : 'bank', `${r.name} ${ilsT(r.amount)}, ${dIL(r.date)} (${r.src === 'bank' ? 'בנק' : 'כרטיס'})`, 'bank:' + r.id)
+      const rc = new Set((D.rcpt || []).map(x => x.id))
+      for (const x of D.rcpt || []) if (x.date >= from) add('receipt', `${x.client} העביר ${ilsT(x.amount)} ב־${dIL(x.date)} על ${x.description.replace('תשלום על ', '')}${x.withheld ? ` (ועוד ${ilsT(x.withheld)} ניכוי במקור)` : ''}. מומלץ להפיק קבלה: הטיוטה מוכנה באפליקציה`, 'rcpt:' + x.id)
+      for (const r of D.bank.rows) if (r.st === 'open' && r.date >= from && !rc.has(r.id)) add(r.dir === 'in' ? 'bankin' : 'bank', `${r.name} ${ilsT(r.amount)}, ${dIL(r.date)} (${r.src === 'bank' ? 'בנק' : 'כרטיס'})`, 'bank:' + r.id)
     } else if (D.bankError) flaky('bank', 'הבנק והכרטיס לא נבדקו: ' + D.bankError)
     // a deposit that matches none of our invoices: Ben says whether it is income
     if (D.inc) {
@@ -1155,7 +1189,7 @@ const ROUTES = {
   settings: { owner: true, fn: saveSettings },
   calendar: { owner: true, fn: saveCalendar },
   depsent: { fn: depSent }, depextra: { fn: depExtra }, depextradel: { fn: depExtraDel }, depskip: { fn: depSkip }, depcfg: { owner: true, fn: depCfg },
-  acctsend: { fn: acctSend }, acctmark: { fn: acctMark }, mailfwd: { fn: mailFwd }, mailskip: { fn: mailSkip }, acctitem: { fn: acctItem }, bankskip: { fn: bankSkip }, incdecide: { fn: incDecide },
+  acctsend: { fn: acctSend }, acctmark: { fn: acctMark }, mailfwd: { fn: mailFwd }, mailskip: { fn: mailSkip }, acctitem: { fn: acctItem }, bankskip: { fn: bankSkip }, incdecide: { fn: incDecide }, receipt: { fn: issueReceipt },
   acctcfg: { owner: true, fn: acctCfg }, gmail: { owner: true, fn: saveGmail },
   user: { owner: true, fn: saveUser },
   password: { fn: myPassword },
