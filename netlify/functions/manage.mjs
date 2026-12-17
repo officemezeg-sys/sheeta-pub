@@ -1091,7 +1091,7 @@ export async function check({ now = Date.now(), push = notify } = {}) {
       if (!au.bankSince) { au.bankSince = now; add('start', 'מעכשיו כל חיוב בכרטיס או בבנק, וכל כסף שנכנס לבנק, צריך מסמך במורנינג. מה שאין לו מסמך מגיע כהתראה.') }
       const from = dayIL(au.bankSince - 3 * 864e5) // the card reports a charge a day or two after it is made
       const rc = new Set((D.rcpt || []).map(x => x.id))
-      for (const x of D.rcpt || []) if (x.date >= from) add('receipt', `${x.client} העביר ${ilsT(x.amount)} ב־${dIL(x.date)} על ${x.description.replace('תשלום על ', '')}${x.withheld ? ` (ועוד ${ilsT(x.withheld)} ניכוי במקור)` : ''}. מומלץ להפיק קבלה: הטיוטה מוכנה באפליקציה`, 'rcpt:' + x.id)
+      for (const x of D.rcpt || []) if (x.date >= from) add('receipt', `${x.client} העביר ${ilsT(x.amount)} ב־${dIL(x.date)} על ${x.description.replace('תשלום על ', '')}${x.withheld ? ` (ועוד ${ilsT(x.withheld)} ניכוי במקור)` : ''}. מומלץ להפיק קבלה: הטיוטה מוכנה באפליקציה${seen['rcpt:' + x.id] ? ' (תזכורת יומית עד שהקבלה מופקת)' : ''}`, 'rcpt:' + x.id + (seen['rcpt:' + x.id] ? ':' + today : '')) // again every day until the receipt is issued (Ben, 17.12.2026)
       for (const r of D.bank.rows) if (r.st === 'open' && r.date >= from && !rc.has(r.id)) add(r.dir === 'in' ? 'bankin' : 'bank', `${r.name} ${ilsT(r.amount)}, ${dIL(r.date)} (${r.src === 'bank' ? 'בנק' : 'כרטיס'})`, 'bank:' + r.id)
     } else if (D.bankError) flaky('bank', 'הבנק והכרטיס לא נבדקו: ' + D.bankError)
     // a deposit that matches none of our invoices: Ben says whether it is income
