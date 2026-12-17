@@ -145,3 +145,43 @@ export function matchIncome(ins, docs, dec = {}, vat = 0.18) {
   }
   return { rows: rows.sort((a, b) => (a.t.date < b.t.date ? 1 : -1)), spare: free() }
 }
+
+/* ---------- a customer paid an open tax invoice: suggest the receipt, ready to issue (Ben, 17.12.2026) ---------- */
+// inc: incomeOf rows (deposits matched to invoices). bankIn: bankOf rows of money in ({ id, st }), where 'match' means a
+// receipt for that deposit is already in Morning. income: Morning's income documents (status 0 = open, opened = still owed).
+// skip: deposits Ben marked as needing nothing. done: receipts the app already issued, by deposit id.
+// Returns one suggestion per deposit whose invoices are still open: the receipt as Morning will get it.
+export function receiptsDue(inc, bankIn, income, skip = {}, done = {}) {
+  const r2 = x => Math.round(x * 100) / 100, byId = new Map(income.map(d => [String(d.id), d]))
+  const hasRcpt = new Set(bankIn.filter(r => r.st === 'match' || r.st === 'skip').map(r => r.id))
+  const out = []
+  for (const r of inc) {
+    if (r.st !== 'doc' || skip[r.id] || done[r.id] || hasRcpt.has(r.id)) continue
+    const inv = r.docs.map(d => byId.get(String(d.id))).filter(d => d && +d.type === 305 && +d.status === 0 && Math.abs(+d.opened) > 0.009)
+    if (!inv.length || inv.length !== r.docs.length) continue // an invoice already closed, or a transaction account: not this flow
+    const owed = r2(inv.reduce((s, d) => s + Math.abs(+d.opened), 0))
+    const withheld = r2(Math.max(0, owed - r.amount))
+    if (withheld > owed * 0.31) continue // a partial payment, not withholding tax: Ben decides by hand
+    const nums = inv.map(d => d.number)
+    out.push({
+      id: r.id, date: r.date, amount: r.amount, name: r.name, desc: r.desc || '', why: r.why || '',
+      client: inv[0].client, clientId: inv[0].clientId || '', owed, withheld,
+      invoices: inv.map(d => ({ id: String(d.id), number: d.number, date: d.date, total: Math.abs(+d.total), opened: Math.abs(+d.opened) })),
+      description: (nums.length === 1 ? 'תשלום על חשבונית מס ' : 'תשלום על חשבוניות מס ') + nums.join(', '),
+      payment: [{ type: 4, price: r.amount, date: r.date }, ...(withheld > 0.009 ? [{ type: 0, price: withheld, date: r.date }] : [])],
+    })
+  }
+  return out.sort((a, b) => (a.date < b.date ? 1 : -1))
+}
+// The body Morning's POST /documents takes for that receipt. date: the receipt's date (YYYY-MM-DD); send: email it to the client.
+export function receiptBody(s, { date, description, send = false, emails = [] } = {}) {
+  return {
+    type: 400, lang: 'he', currency: 'ILS', vatType: 0, date, rounding: false, signed: true,
+    description: description || s.description,
+    remarks: (s.invoices.length === 1 ? 'קבלה עבור חשבונית מס ' : 'קבלה עבור חשבוניות מס ') + s.invoices.map(d => d.number).join(', ') + (s.withheld ? '. הלקוח קיזז ניכוי במקור' : ''),
+    client: { ...(s.clientId ? { id: s.clientId } : {}), name: s.client, emails: send ? emails : [] },
+    income: [],
+    payment: s.payment.map(p => ({ ...p, currency: 'ILS', currencyRate: 1 })),
+    linkedDocumentIds: s.invoices.map(d => d.id), linkType: 'link',
+  }
+}

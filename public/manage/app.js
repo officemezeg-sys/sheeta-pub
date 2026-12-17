@@ -533,8 +533,9 @@ function bkCalc() {
   const items = Object.entries(BK.items || {}).map(([id, x]) => ({ id, ...x }))
   // bank and card lines with no document in Morning: new ones one by one, older ones as one line
   const bFrom = BK.bankSince ? addDays(ilDay(BK.bankSince), -3) : S.today
-  const bOpen = ((BK.bank && BK.bank.rows) || []).filter(r => r.st === 'open'), bNew = bOpen.filter(r => r.date >= bFrom), bOld = bOpen.filter(r => r.date < bFrom)
-  const issues = bNew.length + (bOld.length ? 1 : 0) + (BK.bankError ? 1 : 0) + (!BK.gmail.configured ? 1 : 0) + (BK.gmail.error ? 1 : 0) + drafts.length + missing.length + (BK.deals || []).length + (unsent.length ? 1 : 0) + noFile.length + items.length + (BK.draftsError ? 1 : 0) + bad.length + tillMiss.length + (stale ? 1 : 0) + (BK.pubError ? 1 : 0)
+  const rcpts = BK.receipts || [], rcIds = new Set(rcpts.map(x => x.id))
+  const bOpen = ((BK.bank && BK.bank.rows) || []).filter(r => r.st === 'open' && !rcIds.has(r.id)), bNew = bOpen.filter(r => r.date >= bFrom), bOld = bOpen.filter(r => r.date < bFrom)
+  const issues = rcpts.length + bNew.length + (bOld.length ? 1 : 0) + (BK.bankError ? 1 : 0) + (!BK.gmail.configured ? 1 : 0) + (BK.gmail.error ? 1 : 0) + drafts.length + missing.length + (BK.deals || []).length + (unsent.length ? 1 : 0) + noFile.length + items.length + (BK.draftsError ? 1 : 0) + bad.length + tillMiss.length + (stale ? 1 : 0) + (BK.pubError ? 1 : 0)
   const pd = docs.filter(d => inPer(P, d.date.slice(0, 7))).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : (+a.number) - (+b.number)))
   const pe = exps.filter(e => inPer(P, e.reportMonth || e.month)).sort((a, b) => (a.date < b.date ? -1 : 1))
   const pr = drafts.filter(d => inPer(P, d.reportMonth || d.date.slice(0, 7)))
@@ -551,7 +552,7 @@ function bkCalc() {
   const pp = ((BK.pub && BK.pub.days) || []).filter(x => inPer(P, x.date.slice(0, 7))), ppm = tillMiss.filter(ds => inPer(P, ds.slice(0, 7)))
   tot.pub = sum(pp, x => x.total); tot.pubDays = pp.length
   const pb = ((BK.bank && BK.bank.rows) || []).filter(r => inPer(P, r.date.slice(0, 7)))
-  return { P, itemName, unsent, old, bad, stale, tillMiss, noFile, mailSt, missing, waiting, items, issues, bOpen, bNew, bOld, bFrom, pb, pd, pe, pr, pm, pp, ppm, tot }
+  return { P, rcpts, itemName, unsent, old, bad, stale, tillMiss, noFile, mailSt, missing, waiting, items, issues, bOpen, bNew, bOld, bFrom, pb, pd, pe, pr, pm, pp, ppm, tot }
 }
 function vBooks() {
   const note = finNote()
@@ -578,6 +579,7 @@ function vBooks() {
   for (const d of (BK.drafts || []).slice().sort((a, b) => a.created - b.created)) al.push(`<div class="alert"><span class="pill warn">טיוטה</span><div class="grow">במורנינג מחכה לאישור${d.empty ? ' (מורנינג לא זיהה את הפרטים)' : d.defaults ? ' (לבדוק ספק וסיווג)' : ''}: <b>${esc(d.supplier || 'בלי ספק')}</b>${d.number ? ' ' + esc(d.number) : ''}${d.total ? ', ' + money(d.total) : ''} · נכנסה ${dHe(ilDay(d.created))}${d.file ? ` · <a href="${esc(d.file)}" target="_blank" rel="noopener">הקובץ</a>` : ''}<div class="small mute">מאשרים או מוחקים במורנינג, בהוצאות ← טיוטות.</div></div></div>`)
   for (const m of C.missing) al.push(`<div class="alert"><span class="pill bad">מייל</span><div class="grow">חשבונית במייל שלא הגיעה למורנינג: <b>${esc(m.fromName || m.from)}</b>, "${esc(m.subject)}" · ${dHe(ilDay(m.at))}<div class="small" style="margin-top:2px"><button class="linkbtn" data-act="mailfwd" data-id="${esc(m.id)}">להעביר למורנינג</button> · <button class="linkbtn" data-act="mailskipm" data-id="${esc(m.id)}">זו לא חשבונית / טופל</button></div></div></div>`)
   for (const m of C.waiting) al.push(`<div class="alert"><span class="pill">מייל</span><div class="grow">הועבר למורנינג ב־${ilTime(m.appFwd.at)}: "${esc(m.subject)}". הטיוטה מופיעה בדרך כלל תוך כמה דקות.</div></div>`)
+  for (const x of C.rcpts) al.push(`<div class="alert"><span class="pill bad">קבלה</span><div class="grow"><b>${esc(x.client)}</b> העביר ${money(x.amount)} ב־${dHe(x.date)} על ${esc(x.description.replace('תשלום על ', ''))}${x.withheld ? ` (ועוד ${money(x.withheld)} ניכוי במקור)` : ''}, והחשבונית עדיין פתוחה במורנינג. מומלץ להפיק קבלה.<div style="margin-top:6px"><button class="btn sm y" data-act="rcptm" data-id="${esc(x.id)}">טיוטת הקבלה</button> <button class="linkbtn" data-act="bankskipm" data-id="${esc(x.id)}">כבר טופל / לא צריך</button></div></div></div>`)
   for (const x of BK.deals || []) al.push(`<div class="alert"><span class="pill bad">חשבונית מס</span><div class="grow"><b>${esc(x.client)}</b> שילם על חשבון עסקה ${esc(x.number)} (${money(Math.abs(x.total))}, קבלה ${esc(x.receipts.map(r => r.number).join(', '))}), ועוד לא הופקה חשבונית מס. מפיקים אותה במורנינג מתוך חשבון העסקה.</div></div>`)
   for (const e of C.noFile) al.push(`<div class="alert"><span class="pill warn">קובץ</span><div class="grow">הוצאה בלי קובץ במורנינג, אי אפשר לשלוח אותה: ${esc(e.supplier)} ${esc(e.number)} · ${dHe(e.date)} · ${money(e.total)} <button class="linkbtn" data-act="acctmark" data-id="${esc('e:' + e.id)}">סימון כנשלח</button></div></div>`)
   if (C.unsent.length) al.push(`<div class="alert"><span class="pill bad">רו״ח</span><div class="grow"><b>${C.unsent.length === 1 ? 'מסמך אחד' : C.unsent.length + ' מסמכים'}</b> עוד לא נשלחו לרואה החשבון (${C.unsent.filter(([k]) => k[0] === 'd').length} הכנסות, ${C.unsent.filter(([k]) => k[0] === 'e').length} הוצאות).${BK.cfg.to ? '' : ' צריך קודם להזין את כתובת המייל של רואה החשבון בהגדרות.'}<div style="margin-top:6px"><button class="btn sm y" data-act="acctall"${!G.configured || !BK.cfg.to || BKSEND ? ' disabled' : ''}>${BKSEND ? `שולח… ${BKSEND.done} מתוך ${BKSEND.total}` : 'שליחת כולם לרו״ח'}</button></div></div></div>`)
@@ -591,8 +593,8 @@ function vBooks() {
   for (const x of C.items) al.push(`<div class="alert"><span class="pill warn">חסר</span><div class="grow">${esc(x.text)}${x.amount ? ' · ' + money(x.amount) : ''} <span class="small mute">(נרשם ${dHe(x.at)})</span> <button class="linkbtn" data-act="acctitemdel" data-id="${esc(x.id)}">טופל</button></div></div>`)
   const T = C.tot, A = BK.auto || {}
   const oldNote = C.old.length ? `<div class="note" style="margin-top:10px"><span>${C.old.length} מסמכים מלפני ${dHe(ilDay(A.since))} לא נשלחו מהאפליקציה, ולפי מה שביקשת הם לא נשלחים לבד. אם רואה החשבון לא קיבל אותם בדרך אחרת, אפשר לשלוח את כולם מכאן.</span><span class="sp"></span><button class="btn sm" data-act="acctallold"${!G.configured || !BK.cfg.to || BKSEND ? ' disabled' : ''}>שליחת הישנים</button></div>` : ''
-  const LV = { new: 'warn', sent: 'ok', fail: 'bad', mail: 'warn', deal: 'bad', till: 'warn', err: 'bad', bank: 'bad', bankin: 'bad' }
-  const KT = { start: 'התחילה', new: 'טיוטה', sent: 'נשלח', fail: 'בעיה', fwd: 'הועבר', mail: 'מייל', deal: 'חשבונית', till: 'קופה', err: 'תקלה', day: 'סיכום', bank: 'חיוב', bankin: 'נכנס' }
+  const LV = { receipt: 'bad', new: 'warn', sent: 'ok', fail: 'bad', mail: 'warn', deal: 'bad', till: 'warn', err: 'bad', bank: 'bad', bankin: 'bad' }
+  const KT = { receipt: 'קבלה', start: 'התחילה', new: 'טיוטה', sent: 'נשלח', fail: 'בעיה', fwd: 'הועבר', mail: 'מייל', deal: 'חשבונית', till: 'קופה', err: 'תקלה', day: 'סיכום', bank: 'חיוב', bankin: 'נכנס' }
   const run = A.run, when = ms => (ilDay(ms) === S.today ? 'היום ' : dHe(ilDay(ms)) + ' ') + ilTime(ms), log = (A.log || []).slice(0, 40)
   const autoCard = `<div class="card" style="margin-bottom:16px"><div class="hd" style="margin-bottom:6px"><h2>בדיקה אוטומטית</h2>${!A.on ? '<span class="pill">עוד לא רצה</span>' : C.stale ? '<span class="pill bad">לא רצה</span>' : '<span class="pill ok">פועלת</span>'}</div>
    <p style="margin:0">${!A.on ? 'הבדיקה רצה כל שעה, ומתחילה בדקה ה־7 של השעה הקרובה. בפעם הראשונה היא רק רושמת מה כבר קיים. מאותו רגע כל מסמך חדש נשלח לבד.' : `כל שעה: מסמך חדש במורנינג נשלח לרו״ח ונבדק שהמייל יצא ולא חזר. חשבונית שהגיעה במייל ולא הגיעה למורנינג תוך שעה וחצי מועברת אליו. כל דבר חדש מגיע כהתראה לטלפון, ובין 23:00 ל־07:00 ההתראות מחכות לבוקר. פועלת מ־${dHe(ilDay(A.since))}, בדיקה אחרונה ${run ? when(run.at) : '—'}.`}${!BK.cfg.autoSend ? ' <b>השליחה האוטומטית לרו״ח כבויה בהגדרות.</b>' : ''}${!BK.cfg.autoFwd ? ' <b>ההעברה האוטומטית למורנינג כבויה בהגדרות.</b>' : ''}</p>
@@ -628,8 +630,21 @@ function bankSec(C) {
   return `<div class="card scroll"><table class="t2 stack"><thead><tr><th>תאריך</th><th>איפה</th><th>שם בדף</th><th class="n">סכום</th><th>במורנינג</th></tr></thead><tbody>${rows || '<tr><td colspan="5" class="mute">אין תנועות בתקופה הזו.</td></tr>'}</tbody></table></div>
    <p class="small mute">כל חיוב בכרטיס ובחשבון הבנק, וכל כסף שנכנס לבנק, מהבנקאות הפתוחה של מורנינג. חיוב מותאם להוצאה או לטיוטה לפי סכום, תאריך ושם הספק (עסקה בתשלומים לחשבונית אחת, והעברה אחת יכולה לשלם כמה חשבוניות של אותו ספק). כסף שנכנס מותאם לקבלה. משכורות, מסים, עמלות והתשלום החודשי של הכרטיס לא צריכים מסמך. מעודכן ${ilTime(BK.bank.at)}.${acc ? '<br>' + acc : ''}</p>`
 }
+// The receipt the app suggests when a customer paid an open tax invoice: a draft to check, then issue in Morning.
+const PAYT = { 4: 'העברה בנקאית', 0: 'ניכוי במקור' }
+function receiptModal(id) {
+  const x = (BK.receipts || []).find(r => r.id === id); if (!x) return
+  openM(() => `<h2>טיוטת קבלה</h2><p class="mute" style="margin-top:0">${esc(x.client)} · נכנס לבנק ${dHe(x.date)} · ${esc(x.name)}${x.desc ? ' · ' + esc(x.desc) : ''}</p>
+   <div class="card sand" style="padding:12px;margin-bottom:12px"><div class="small mute">משלמת את</div>${x.invoices.map(d => `<div>חשבונית מס <span class="t">${esc(d.number)}</span> מ־${dHe(d.date)} · פתוח ${money(d.opened)}</div>`).join('')}
+    <div class="small mute" style="margin-top:8px">התקבול</div>${x.payment.map(p => `<div>${PAYT[p.type] || 'תשלום'} · ${money(p.price)} · ${dHe(p.date)}</div>`).join('')}
+    <div style="margin-top:6px"><b>סה״כ הקבלה ${money(x.payment.reduce((s, p) => s + p.price, 0))}</b>${x.withheld ? ' <span class="small mute">(הלקוח קיזז ניכוי במקור. צריך לקבל ממנו את האישור על הניכוי)</span>' : ''}</div></div>
+   <form class="stack-f" data-form="receipt" data-id="${esc(id)}"><div class="f2"><label>תאריך הקבלה<input type="date" name="date" value="${S.today}" max="${S.today}" required></label><label>תיאור<input name="description" maxlength="200" value="${esc(x.description)}"></label></div>
+    <label class="chk small"><input type="checkbox" name="send"> לשלוח את הקבלה ללקוח במייל</label>
+    <div><button class="btn y">הפקת הקבלה במורנינג</button></div>
+    <p class="small mute" style="margin:0">הקבלה תקושר לחשבונית ותסגור אותה. אחרי ההפקה אי אפשר למחוק אותה, רק לבטל במסמך נגדי, אז כדאי לעבור על הפרטים. ההתאמה: ${esc(x.why)}.</p></form>`)
+}
 function bankSkipModal(id) {
-  const r = ((BK.bank && BK.bank.rows) || []).find(x => x.id === id); if (!r) return
+  const r = ((BK.bank && BK.bank.rows) || []).find(x => x.id === id) || (BK.receipts || []).find(x => x.id === id); if (!r) return
   openM(() => `<h2>לא צריך מסמך</h2><p class="mute">${esc(r.name)} · ${money(r.amount)} · ${dHe(r.date)}</p><form class="stack-f" data-form="bankskip" data-id="${esc(id)}"><label>למה${sel('why', Object.entries(BANKW))}</label><label>הערה<input name="note" maxlength="80" placeholder="למשל: הלוואה מבן לחברה"></label><div><button class="btn y">סימון</button></div><p class="small mute" style="margin:0">השורה לא תופיע יותר ב"מה פתוח". אפשר לבטל מהרשימה.</p></form>`)
 }
 function bkTsv() {
@@ -1028,6 +1043,7 @@ const A = {
   incundo: (id, b) => incSet(id, { undo: true }, 'ההחלטה בוטלה', b),
   owelist: () => oweModal(),
   bankskipm: (id) => bankSkipModal(id),
+  rcptm: (id) => receiptModal(id),
   bankunskip: async (id, b) => { if (await call('bankskip', { id, undo: true }, 'הסימון בוטל', b)) loadBooks(false, true) },
   mailunskip: async (id, b) => { if (await call('mailskip', { id, undo: true }, 'הסימון בוטל', b)) loadBooks(false, true) },
   acctitemadd: () => itemModal(),
@@ -1091,6 +1107,7 @@ const FORMS = {
   depextra: async (fd, f, b) => { const j = await call('depextra', { q: f.dataset.q, mat: fd.get('mat'), big: fd.get('big') === '1', n: fd.get('n'), note: fd.get('note') }, 'נוסף', b); if (j) loadDep(false, true) },
   depcfg: async (fd, f, b) => { const j = await call('depcfg', { ...Object.fromEntries(['start', 'price', 'fee', 'feeUnder', 'dueDay', 'annualDue', 'deposit', 'crate', 'email'].map(k => [k, fd.get(k)])), co: Object.fromEntries(['name', 'hp', 'addr', 'contact', 'mail', 'phone', 'signer'].map(k => [k, fd.get('co_' + k)])) }, 'ההגדרות נשמרו', b); if (j) loadDep(false, true) },
   mailskip: async (fd, f, b) => { const j = await call('mailskip', { id: f.dataset.id, why: fd.get('why'), note: fd.get('note') }, 'סומן', b); if (j) { closeM(); loadBooks(false, true) } },
+  receipt: async (fd, f, b) => { const j = await call('receipt', { id: f.dataset.id, date: fd.get('date'), description: fd.get('description'), send: !!fd.get('send') }, '', b); if (j) { closeM(); toast('קבלה ' + (j.number || '') + ' הופקה במורנינג'); loadBooks(false, true) } },
   bankskip: async (fd, f, b) => { const j = await call('bankskip', { id: f.dataset.id, why: fd.get('why'), note: fd.get('note') }, 'סומן', b); if (j) { closeM(); loadBooks(false, true) } },
   acctitem: async (fd, f, b) => { const j = await call('acctitem', { text: fd.get('text'), amount: fd.get('amount') }, 'נרשם', b); if (j) { closeM(); loadBooks(false, true) } },
   gmail: async (fd, f, b) => { const j = await call('gmail', { user: fd.get('user'), pass: fd.get('pass') }, 'התיבה מחוברת', b); if (j) { f.reset(); BK = null } },
