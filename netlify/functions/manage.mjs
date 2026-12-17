@@ -264,7 +264,7 @@ const CACHE_V = 4 // 4: business id, and whether each expense was paid. 2: incom
 async function morningCache(force) {
   const cache = await read('cache/morning')
   let m = cache
-  if (force || !cache || cache.v !== CACHE_V || Date.now() - cache.at > 15 * 60e3) {
+  if (force || !cache || cache.v !== CACHE_V || Date.now() - cache.at > 5 * 60e3) {
     const st = (await read('settings')) || {}, kegL = +st.kegLiters || 20
     const today = todayIL(), endY = String(+today.slice(0, 4) + 1)
     await morningToken(false) // one token for both searches
@@ -361,13 +361,18 @@ async function finance(sess, url) {
     const out = await payByRole('מבשלה', '2026-10', null)
     payroll = out.rows
   } catch (e) { payrollError = 'השכר מאפליקציית הפאב לא נטען' ; console.error('payroll', e) }
-  const [manual, liters, rates, settings] = await Promise.all(['fin/manual', 'fin/liters', 'fin/rates', 'settings'].map(read))
-  let accounts = null, bankInc = null, bankIncError = ''
+  const [manual, liters, rates, settings, acct] = await Promise.all(['fin/manual', 'fin/liters', 'fin/rates', 'settings', ACCT].map(read))
+  let accounts = null, bankInc = null, bankIncError = '', bankOut = null
   try {
     const ob = await obCache(false, m.biz); accounts = ob.src === 'live' ? ob.accounts : null
     bankInc = incomeOf(ob, m, (await read('fin/incdec')) || {}, (settings || {}).vatRate)
+    // money that left with no approved expense in Morning (none at all, or only a draft): a cost all the same (Ben, 17.12.2026)
+    const drafts = await morningAll('/expenses/drafts/search', {}).then(x => x.filter(d => d && d.active !== false && Number(d.status) !== 100).map(normDraft)).catch(() => [])
+    bankOut = bankOf(ob, m, drafts, (acct || {}).bankSkip || {}).rows
+      .filter(r => r.dir === 'out' && (r.st === 'open' || (r.st === 'match' && r.docs.length && r.docs.every(d => d.key[0] === 'r'))))
+      .map(r => ({ id: r.id, date: r.date, name: r.name, desc: r.desc, src: r.src, amount: r.amount, draft: r.st === 'match' }))
   } catch (e) { console.error('finance bank', e); bankIncError = (e && e.message) || 'הבנק לא נטען' }
-  return { at: m.at, income: m.income, expenses: m.expenses, payroll, payrollError, manual: manual || {}, liters: liters || {}, rates: rates || {}, settings: settings || {}, accounts, bankInc, bankIncError }
+  return { at: m.at, income: m.income, expenses: m.expenses, payroll, payrollError, manual: manual || {}, liters: liters || {}, rates: rates || {}, settings: settings || {}, accounts, bankInc, bankIncError, bankOut }
 }
 async function syncMorning() {
   await morningToken(false)
