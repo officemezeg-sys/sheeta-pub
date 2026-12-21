@@ -295,20 +295,39 @@ async function kioskPunch(sess, b) {
 
 /* ---------- weekly template: fixed shifts open for sign-up five weeks ahead ---------- */
 const HORIZON = 35
+// A row applies from its from date and up to its to date, both optional and inclusive.
+// From 1.1.2027 the pub opens Wednesday 19:00–23:30, Thursday 19:00–01:00, Friday 12:00–15:30 and Saturday night
+// 19:00–23:30; each has a shift lead and a cook, and Thursday a bartender too (Ben, 21.12.2026). Until then Friday is 11:30–15:30 with a bartender.
 const DEFAULT_TPL = [
+  { id: 'wed-lead', dow: 3, start: '19:00', end: '23:30', role: 'אחראי משמרת', need: 1, from: '2027-01-01' },
+  { id: 'wed-kitchen', dow: 3, start: '19:00', end: '23:30', role: 'מטבח', need: 1, from: '2027-01-01' },
   { id: 'thu-bar', dow: 4, start: '19:00', end: '01:00', role: 'בר', need: 1 },
   { id: 'thu-kitchen', dow: 4, start: '19:00', end: '01:00', role: 'מטבח', need: 1 },
   { id: 'thu-lead', dow: 4, start: '19:00', end: '01:00', role: 'אחראי משמרת', need: 1 },
-  { id: 'fri-bar', dow: 5, start: '11:30', end: '15:30', role: 'בר', need: 1 },
-  { id: 'fri-kitchen', dow: 5, start: '11:30', end: '15:30', role: 'מטבח', need: 1 },
-  { id: 'fri-lead', dow: 5, start: '11:30', end: '15:30', role: 'אחראי משמרת', need: 1 },
-  { id: 'wed-bar', dow: 3, start: '19:00', end: '00:00', role: 'בר', need: 1, from: '2027-01-01', lead: true },
-  { id: 'wed-kitchen', dow: 3, start: '19:00', end: '00:00', role: 'מטבח', need: 1, from: '2027-01-01' },
+  { id: 'fri-bar', dow: 5, start: '11:30', end: '15:30', role: 'בר', need: 1, to: '2026-12-31' },
+  { id: 'fri-kitchen', dow: 5, start: '11:30', end: '15:30', role: 'מטבח', need: 1, to: '2026-12-31' },
+  { id: 'fri-lead', dow: 5, start: '11:30', end: '15:30', role: 'אחראי משמרת', need: 1, to: '2026-12-31' },
+  { id: 'fri27-lead', dow: 5, start: '12:00', end: '15:30', role: 'אחראי משמרת', need: 1, from: '2027-01-01' },
+  { id: 'fri27-kitchen', dow: 5, start: '12:00', end: '15:30', role: 'מטבח', need: 1, from: '2027-01-01' },
+  { id: 'sat-lead', dow: 6, start: '19:00', end: '23:30', role: 'אחראי משמרת', need: 1, from: '2027-01-01' },
+  { id: 'sat-kitchen', dow: 6, start: '19:00', end: '23:30', role: 'מטבח', need: 1, from: '2027-01-01' },
 ]
 // Rows added to the template after launch. A template the manager already saved gets each batch once
 // (cfg.tplv records which), so a row he later removes does not come back.
-// A batch with set changes fields of rows that are already there (v3: Wednesday's bartender is also the shift lead, Ben 9.12.2026).
-const TPL_ADDS = [{ v: 2, ids: ['wed-bar', 'wed-kitchen'] }, { v: 3, ids: [], set: { 'wed-bar': { lead: true } } }]
+// A batch with set changes fields of rows that are already there (v3: Wednesday's bartender is also the shift lead, Ben 9.12.2026),
+// and drop removes rows.
+// refit moves shifts that are already open, from its from date on: a shift of a row in map gets the hours of the new row
+// and keeps whoever signed up; an empty shift of a row in gone is removed, and one with people on it stays for the manager to decide.
+// v4: the pub's hours from 1.1.2027 (Ben, 21.12.2026).
+const TPL_ADDS = [
+  { v: 2, ids: ['wed-bar', 'wed-kitchen'] },
+  { v: 3, ids: [], set: { 'wed-bar': { lead: true } } },
+  {
+    v: 4, ids: ['wed-lead', 'fri27-lead', 'fri27-kitchen', 'sat-lead', 'sat-kitchen'], drop: ['wed-bar'],
+    set: { 'wed-kitchen': { end: '23:30' }, 'fri-bar': { to: '2026-12-31' }, 'fri-kitchen': { to: '2026-12-31' }, 'fri-lead': { to: '2026-12-31' } },
+    refit: { from: '2027-01-01', map: { 'wed-kitchen': 'wed-kitchen', 'fri-kitchen': 'fri27-kitchen', 'fri-lead': 'fri27-lead' }, gone: ['wed-bar', 'fri-bar'] },
+  },
+]
 const TPL_V = TPL_ADDS[TPL_ADDS.length - 1].v
 const tplOf = cfg => (cfg && Array.isArray(cfg.tpl) ? cfg.tpl : DEFAULT_TPL)
 // A fixed shift marked lead: whoever works it is also that day's shift lead (closes the till), without the role.
@@ -322,23 +341,63 @@ const leadOn = (e, eid, shifts, ds) => isLead(e) || (!!e && e.active !== false &
 async function migrateTpl() {
   const cfg = (await read('cfg')) || {}
   if ((+cfg.tplv || 1) >= TPL_V) return []
-  let added = []
+  let added = [], refits = [], tpl = null
   await mutate('cfg', d => {
     d = d || {}
     const v = +d.tplv || 1
-    if (v >= TPL_V) { added = []; return undefined }
-    const due = TPL_ADDS.filter(a => a.v > v).flatMap(a => a.ids)
+    if (v >= TPL_V) { added = []; refits = []; return undefined }
+    const due = TPL_ADDS.filter(a => a.v > v)
+    const ids = due.flatMap(a => a.ids)
     if (Array.isArray(d.tpl)) {
+      const drop = new Set(due.flatMap(a => a.drop || []))
       const have = new Set(d.tpl.map(t => t.id))
-      const rows = DEFAULT_TPL.filter(t => due.includes(t.id) && !have.has(t.id))
-      d.tpl = [...d.tpl, ...rows.map(t => ({ ...t }))]
+      const rows = DEFAULT_TPL.filter(t => ids.includes(t.id) && !have.has(t.id))
+      d.tpl = [...d.tpl.filter(t => !drop.has(t.id)), ...rows.map(t => ({ ...t }))]
       added = rows.map(t => t.id)
-      for (const a of TPL_ADDS) if (a.v > v && a.set) for (const t of d.tpl) if (a.set[t.id]) Object.assign(t, a.set[t.id])
-    } else added = due
+      for (const a of due) if (a.set) for (const t of d.tpl) if (a.set[t.id]) Object.assign(t, a.set[t.id])
+      // By day, and on the same day the earlier dates first, so the settings list reads in order.
+      if (due.some(a => a.refit)) d.tpl.sort((x, y) => x.dow - y.dow || (x.from || '').localeCompare(y.from || ''))
+    } else added = ids
+    refits = due.map(a => a.refit).filter(Boolean)
+    tpl = tplOf(d)
     d.tplv = TPL_V
     return d
   })
+  for (const r of refits) await refit(r, tpl)
   return added
+}
+// Moves the template shifts already open from r.from on to the template's new rows (see TPL_ADDS).
+async function refit(r, tpl) {
+  const today = todayIL(), end = addDays(today, HORIZON + 1), byId = new Map(tpl.map(t => [t.id, t]))
+  const first = r.from > today ? r.from : addDays(today, 1), kept = []
+  for (let ym = first.slice(0, 7); ym <= end.slice(0, 7); ym = ymAdd(ym, 1)) {
+    let k = []
+    await mutate('shifts/' + ym, d => {
+      let changed = false; k = []
+      for (const [sid, s] of Object.entries(d)) {
+        if (!s || !s.tk || s.date < first) continue
+        const to = r.map[s.tk] && byId.get(r.map[s.tk])
+        if (!to && !r.map[s.tk] && !r.gone.includes(s.tk)) continue
+        const taken = (s.staff || []).length || Object.keys(s.self || {}).length
+        if (to && to.dow === dowOf(s.date) && !(to.from && s.date < to.from) && !(to.to && s.date > to.to)) {
+          if (s.tk !== to.id || s.start !== to.start || s.end !== to.end) { Object.assign(s, { tk: to.id, start: to.start, end: to.end }); changed = true }
+        } else if (!taken) { delete d[sid]; changed = true }
+        else k.push(s)
+      }
+      return changed ? d : undefined
+    })
+    kept.push(...k)
+  }
+  if (kept.length) {
+    const staff = (await read('staff')) || {}
+    const who = s => [...(s.staff || []), ...Object.keys(s.self || {})].map(id => (staff[id] && staff[id].name) || 'עובד').join(', ')
+    kept.sort((a, b) => (a.date + a.start < b.date + b.start ? -1 : 1))
+    BG(notify({
+      title: 'נרשמו למשמרות שאין בשעות החדשות',
+      body: (kept.map(s => s.role + ' ' + dayTxt(s.date) + ' (' + who(s) + ')').join(' · ').slice(0, 300) + '. המשמרות נשארו בסידור, כדי שתחליט מה לעשות איתן'),
+      tag: 'tpl-refit', url: '/#roster',
+    }).catch(e => console.error('notify', e)))
+  }
 }
 const todayIL = () => { const p = parts(Date.now()); return p.year + '-' + p.month + '-' + p.day }
 const dowOf = ds => { const [y, m, d] = ds.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d)).getUTCDay() }
@@ -365,6 +424,7 @@ async function roll(force = false, clean = false) {
           if (t.dow !== w) continue
           if (done && !added.includes(t.id)) continue
           if (t.from && ds < t.from) continue
+          if (t.to && ds > t.to) continue
           if (Object.values(d).some(s => s && s.tk === t.id && s.date === ds)) continue
           d[ym + '.' + rid()] = { date: ds, start: t.start, end: t.end, role: t.role, need: t.need || 1, note: '', staff: [], self: {}, tk: t.id }
           changed = true
@@ -380,9 +440,11 @@ async function saveTpl(sess, b) {
     id: clean(t.id, 20) || rid(), dow: Math.max(0, Math.min(6, Math.round(+t.dow))), start: tOK(t.start) ? t.start : '', end: tOK(t.end) ? t.end : '',
     role: clean(t.role, 40), need: Math.max(1, Math.min(30, Math.round(+t.need || 1))),
     ...(dOK(t.from) ? { from: t.from } : {}),
+    ...(dOK(t.to) ? { to: t.to } : {}),
     ...(t.lead ? { lead: true } : {}),
   }))
   if (list.some(t => !t.start || !t.end || !t.role)) bad('בכל שורה צריך יום, שעות ותפקיד')
+  if (list.some(t => t.from && t.to && t.to < t.from)) bad('בשורה אחת תאריך הסיום מוקדם מתאריך ההתחלה')
   await mutate('cfg', d => ({ ...d, tpl: list, tplv: TPL_V }))
   await roll(true, true)
 }
