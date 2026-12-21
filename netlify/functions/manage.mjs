@@ -392,9 +392,9 @@ export function incomeOf(ob, m, dec = {}, vatRate = 18) {
 const ACQ_TXT = /רכישת\s*(?:ה)?מבשל/
 // Money sent to repay the loan ("עבור הלוואה"). Not "הלוואת בעלים", which is money between the owners and the business.
 const LOAN_TXT = /הלוואה|הלואה/
-// The loan of 250,000 ₪ taken in September 2026, repaid at 7,950 ₪ a month (Ben, 21.12.2026), until it is changed in the app.
+// The loan of 250,000 ₪ taken in September 2026, repaid at 7,950 ₪ a month from December 2026 (Ben, 21.12.2026), until it is changed in the app.
 // Stopping it keeps the record with off: true, so the default does not come back.
-const LOAN_DEFAULT = { amount: 7950, principal: 250000, from: '2026-10', n: 0 }
+const LOAN_DEFAULT = { amount: 7950, principal: 250000, from: '2026-12', n: 0 }
 async function finance(sess, url) {
   if (!sess.finance) bad('אין לך הרשאה לכספים', 403)
   const m = await morningCache(url.searchParams.get('force') === '1')
