@@ -388,6 +388,8 @@ export function incomeOf(ob, m, dec = {}, vatRate = 18) {
   return { at: ob.at, src: ob.src || 'live', rows: R.rows.map(r => ({ id: r.t.id, date: r.t.date, name: r.t.name, desc: r.t.desc, amount: r.t.amount, st: r.st, auto: r.auto || '', why: r.why, note: r.note || '',
     exVat: r.exVat, withheld: r.withheld, counted: r.counted, docs: r.docs.map(d => ({ id: d.id, type: d.type, number: d.number, client: d.client, total: d.total })) })) }
 }
+// Bank transfers for buying the brewery, an investment and not a running cost (shown apart in the app's money tab).
+const ACQ_TXT = /רכישת\s*(?:ה)?מבשל/
 async function finance(sess, url) {
   if (!sess.finance) bad('אין לך הרשאה לכספים', 403)
   const m = await morningCache(url.searchParams.get('force') === '1')
@@ -398,7 +400,7 @@ async function finance(sess, url) {
     payroll = out.rows
   } catch (e) { payrollError = 'השכר מאפליקציית הפאב לא נטען' ; console.error('payroll', e) }
   const [manual, liters, rates, settings, acct] = await Promise.all(['fin/manual', 'fin/liters', 'fin/rates', 'settings', ACCT].map(read))
-  let accounts = null, bankInc = null, bankIncError = '', bankOut = null
+  let accounts = null, bankInc = null, bankIncError = '', bankOut = null, bankAcq = null
   try {
     const ob = await obCache(false, m.biz); accounts = ob.src === 'live' ? ob.accounts : null
     bankInc = incomeOf(ob, m, (await read('fin/incdec')) || {}, (settings || {}).vatRate)
@@ -407,8 +409,12 @@ async function finance(sess, url) {
     bankOut = bankOf(ob, m, drafts, (acct || {}).bankSkip || {}).rows
       .filter(r => r.dir === 'out' && (r.st === 'open' || (r.st === 'match' && r.docs.length && r.docs.every(d => d.key[0] === 'r'))))
       .map(r => ({ id: r.id, date: r.date, name: r.name, desc: r.desc, src: r.src, amount: r.amount, draft: r.st === 'match' }))
+    // payments for buying the brewery with no approved invoice in Morning, even if marked "no document needed" (Ben, 21.12.2026)
+    bankAcq = bankOf(ob, m, drafts, {}).rows
+      .filter(r => r.dir === 'out' && ACQ_TXT.test(r.desc + ' ' + r.name) && !(r.st === 'match' && r.docs.some(d => d.key[0] === 'e')))
+      .map(r => ({ id: r.id, date: r.date, name: r.name, desc: r.desc, src: r.src, amount: r.amount, draft: r.st === 'match' }))
   } catch (e) { console.error('finance bank', e); bankIncError = (e && e.message) || 'הבנק לא נטען' }
-  return { at: m.at, income: m.income, expenses: m.expenses, payroll, payrollError, manual: manual || {}, liters: liters || {}, rates: rates || {}, settings: settings || {}, accounts, bankInc, bankIncError, bankOut }
+  return { at: m.at, income: m.income, expenses: m.expenses, payroll, payrollError, manual: manual || {}, liters: liters || {}, rates: rates || {}, settings: settings || {}, accounts, bankInc, bankIncError, bankOut, bankAcq }
 }
 async function syncMorning() {
   await morningToken(false)
