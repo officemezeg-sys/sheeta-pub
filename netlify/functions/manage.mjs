@@ -390,6 +390,11 @@ export function incomeOf(ob, m, dec = {}, vatRate = 18) {
 }
 // Bank transfers for buying the brewery, an investment and not a running cost (shown apart in the app's money tab).
 const ACQ_TXT = /רכישת\s*(?:ה)?מבשל/
+// Money sent to repay the loan ("עבור הלוואה"). Not "הלוואת בעלים", which is money between the owners and the business.
+const LOAN_TXT = /הלוואה|הלואה/
+// The loan of 250,000 ₪ taken in September 2026, repaid at 7,950 ₪ a month (Ben, 21.12.2026), until it is changed in the app.
+// Stopping it keeps the record with off: true, so the default does not come back.
+const LOAN_DEFAULT = { amount: 7950, principal: 250000, from: '2026-10', n: 0 }
 async function finance(sess, url) {
   if (!sess.finance) bad('אין לך הרשאה לכספים', 403)
   const m = await morningCache(url.searchParams.get('force') === '1')
@@ -399,8 +404,9 @@ async function finance(sess, url) {
     const out = await payByRole('מבשלה', '2026-10', null)
     payroll = out.rows
   } catch (e) { payrollError = 'השכר מאפליקציית הפאב לא נטען' ; console.error('payroll', e) }
-  const [manual, liters, rates, settings, acct] = await Promise.all(['fin/manual', 'fin/liters', 'fin/rates', 'settings', ACCT].map(read))
-  let accounts = null, bankInc = null, bankIncError = '', bankOut = null, bankAcq = null
+  const [manual, liters, rates, settings, acct, loanRaw] = await Promise.all(['fin/manual', 'fin/liters', 'fin/rates', 'settings', ACCT, 'fin/loan'].map(read))
+  const lr = loanRaw && Object.keys(loanRaw).length ? loanRaw : LOAN_DEFAULT, loan = !lr.off && +lr.amount > 0 ? lr : null
+  let accounts = null, bankInc = null, bankIncError = '', bankOut = null, bankAcq = null, bankLoan = null
   try {
     const ob = await obCache(false, m.biz); accounts = ob.src === 'live' ? ob.accounts : null
     bankInc = incomeOf(ob, m, (await read('fin/incdec')) || {}, (settings || {}).vatRate)
@@ -413,8 +419,11 @@ async function finance(sess, url) {
     bankAcq = bankOf(ob, m, drafts, {}).rows
       .filter(r => r.dir === 'out' && ACQ_TXT.test(r.desc + ' ' + r.name) && !(r.st === 'match' && r.docs.some(d => d.key[0] === 'e')))
       .map(r => ({ id: r.id, date: r.date, name: r.name, desc: r.desc, src: r.src, amount: r.amount, draft: r.st === 'match' }))
+    // transfers that repay the loan: shown beside the fixed monthly sum, never counted on top of it (Ben, 21.12.2026)
+    bankLoan = bankOf(ob, m, drafts, {}).rows.filter(r => r.dir === 'out' && LOAN_TXT.test(r.desc + ' ' + r.name))
+      .map(r => ({ id: r.id, date: r.date, name: r.name, desc: r.desc, src: r.src, amount: r.amount }))
   } catch (e) { console.error('finance bank', e); bankIncError = (e && e.message) || 'הבנק לא נטען' }
-  return { at: m.at, income: m.income, expenses: m.expenses, payroll, payrollError, manual: manual || {}, liters: liters || {}, rates: rates || {}, settings: settings || {}, accounts, bankInc, bankIncError, bankOut, bankAcq }
+  return { at: m.at, income: m.income, expenses: m.expenses, payroll, payrollError, manual: manual || {}, liters: liters || {}, rates: rates || {}, settings: settings || {}, accounts, bankInc, bankIncError, bankOut, bankAcq, loan, bankLoan }
 }
 async function syncMorning() {
   await morningToken(false)
@@ -911,6 +920,13 @@ const finOnly = fn => async (sess, b) => { if (!sess.finance) bad('אין לך �
 async function addManual(sess, b) {
   const month = ymOK(b.month) ? b.month : bad('צריך חודש'), amount = num(b.amount, 0, 1e8); if (!(amount > 0)) bad('צריך סכום')
   await mutate('fin/manual', d => { d['m' + rid()] = { month, item: clean(b.item, 60) || 'אחר', amount, note: clean(b.note, 80), by: sess.name }; return d })
+}
+// The monthly loan repayment: a fixed running cost from its first month, for n payments (0: until stopped).
+async function setLoan(sess, b) {
+  if (b.off) { await mutate('fin/loan', d => ({ ...(Object.keys(d).length ? d : LOAN_DEFAULT), off: true, by: sess.name, at: Date.now() })); return }
+  const amount = r2(num(b.amount, 0, 1e7)); if (!(amount > 0)) bad('צריך סכום לחודש')
+  const from = ymOK(b.from) ? b.from : bad('צריך את החודש של התשלום הראשון')
+  await mutate('fin/loan', () => ({ amount, from, n: Math.round(num(b.n, 0, 600)), principal: Math.round(num(b.principal, 0, 1e9)), note: clean(b.note, 80), by: sess.name, at: Date.now() }))
 }
 async function setLiters(sess, b) {
   const id = clean(b.id, 60); if (!/^[A-Za-z0-9_.:@+-]{1,60}$/.test(id)) bad('חשבונית לא תקינה')
@@ -1414,7 +1430,7 @@ const ROUTES = {
   stock: { fn: stockMove }, stockdel: { fn: delMove },
   bottle: { fn: saveBottle }, bottledel: { fn: delBottle }, bottleskip: { fn: skipBottle }, bottleinv: { fn: issueBottle },
   manual: { fn: finOnly(addManual) }, manualdel: { fn: finOnly(delFrom('fin/manual')) },
-  liters: { fn: finOnly(setLiters) }, rate: { fn: finOnly(setRate) },
+  liters: { fn: finOnly(setLiters) }, rate: { fn: finOnly(setRate) }, loan: { fn: finOnly(setLoan) },
   settings: { owner: true, fn: saveSettings },
   calendar: { owner: true, fn: saveCalendar },
   depsent: { fn: depSent }, depextra: { fn: depExtra }, depextradel: { fn: depExtraDel }, depskip: { fn: depSkip }, depcfg: { owner: true, fn: depCfg },
