@@ -83,9 +83,11 @@ async function session(req) {
   if (!p) return null
   const users = (await read('users')) || {}, u = users[p.u]
   if (!u || u.active === false || (u.v || 1) !== p.v) return null
-  return { uid: p.u, name: u.name, role: u.role, finance: u.role === 'owner' || u.finance !== false }
+  return { uid: p.u, name: u.name, role: u.role, finance: finOf(u) }
 }
-const pubUser = (id, u) => ({ id, name: u.name, phone: u.phone, role: u.role, finance: u.role === 'owner' || u.finance !== false, active: u.active !== false })
+// A brewer (Ben, 21.12.2026) signs in only to enter how many bottles were filled; he never sees money or prices.
+const finOf = u => u.role === 'owner' || (u.role !== 'brewer' && u.finance !== false)
+const pubUser = (id, u) => ({ id, name: u.name, phone: u.phone, role: u.role, finance: finOf(u), active: u.active !== false })
 async function setup(b) {
   const name = clean(b.name, 60), phone = normPhone(b.phone), pw = String(b.password || '')
   if (!name || phone.length < 9) bad('צריך שם ומספר טלפון')
@@ -113,6 +115,8 @@ async function saveUser(sess, b) {
     if (!old && !pw) bad('למשתמש חדש צריך סיסמה ראשונה')
     if (old && old.role === 'owner' && b.active === false) bad('אי אפשר לנתק את הבעלים')
     const u = { ...(old || { role: 'partner', v: 1 }), name, phone, finance: b.finance !== false, active: b.active !== false }
+    if (u.role !== 'owner' && ['partner', 'brewer'].includes(b.role) && u.role !== b.role) { u.role = b.role; u.v = (u.v || 1) + 1 } // a new role signs him in again
+    if (u.role === 'brewer') u.finance = false
     if (pw) { u.s = crypto.randomBytes(12).toString('hex'); u.h = hash(pw, u.s); u.v = (u.v || 1) + (old ? 1 : 0) }
     if (old && old.active !== false && u.active === false) u.v = (u.v || 1) + 1
     d[id] = u; return d
@@ -227,7 +231,9 @@ function normDoc(d, kegL) {
     if (!got && BEER.test(t)) unknown.push(t.trim())
   }
   const date = String(d.documentDate || '')
+  const { adv, advUsed } = advLines(d)
   return {
+    adv, advUsed,
     id: String(d.id), date, month: date.slice(0, 7), type: Number(d.type), typeName: DOC_NAMES[d.type] || String(d.type),
     number: String(d.number ?? ''), status: Number(d.status), client: (d.client && d.client.name) || '', clientId: (d.client && d.client.id) || '',
     exVat: Number(d.amountExcludeVat ?? d.amountDueVat ?? 0), vat: Number(d.vat || 0), total: Number(d.amount || 0),
@@ -236,6 +242,36 @@ function normDoc(d, kegL) {
     beerExVat: r2(beerExVat), beerUnknown: unknown.join(' · '), beerNote: [...new Set(notes)].join(', '), packs,
     created: Number(d.creationDate || 0) * 1000, pdf: (d.url && (d.url.origin || d.url.he)) || '',
   }
+}
+// Advances (מקדמות), before VAT: what a tax invoice charged in advance, and what later documents took off from advances
+// (a negative line that says מקדמה, or a credit note for one). Ben, 21.12.2026: an advance comes off the next invoice by itself.
+const ADV = /מקדמה|מקדמות/, ADV_OFF = /קיזוז|ניכוי|החזר|בניכוי/
+export function advLines(d) {
+  const tp = Number(d.type), out = { adv: 0, advUsed: 0 }
+  if (![305, 320, 330].includes(tp) || [3, 4].includes(Number(d.status))) return out
+  for (const l of Array.isArray(d.income) ? d.income : []) {
+    const t = String(l.description || ''); if (!ADV.test(t)) continue
+    const a = Number.isFinite(Number(l.amount)) ? Number(l.amount) : Number(l.price) * Number(l.quantity)
+    if (!Number.isFinite(a) || !a) continue
+    if (tp === 330 || a < 0) out.advUsed += Math.abs(a)
+    else if (!ADV_OFF.test(t)) out.adv += a
+  }
+  // an advance invoice whose lines do not say so, only its description
+  if (tp !== 330 && !out.adv && !out.advUsed && ADV.test(String(d.description || '')) && !ADV_OFF.test(String(d.description || ''))) out.adv = Math.abs(Number(d.amountExcludeVat ?? d.amountDueVat ?? 0))
+  out.adv = r2(out.adv); out.advUsed = r2(out.advUsed)
+  return out
+}
+// A client's advances that were not taken off yet, oldest first. What was taken off counts against the oldest advance.
+export function advOf(income, clientId) {
+  if (!clientId) return []
+  const docs = (income || []).filter(d => d.clientId === clientId && ![3, 4].includes(+d.status))
+  let used = docs.reduce((s, d) => s + (+d.advUsed || 0), 0)
+  const out = []
+  for (const d of docs.filter(x => +x.adv > 0).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))) {
+    const take = Math.min(used, +d.adv); used -= take
+    const left = r2(+d.adv - take); if (left > 0.004) out.push({ id: d.id, number: d.number, date: d.date, adv: +d.adv, left })
+  }
+  return out
 }
 function normExpense(e) {
   const credit = Number(e.documentType) === 330 && Number(e.amountLocal ?? e.amount) > 0 ? -1 : 1
@@ -260,7 +296,7 @@ function normDraft(x) {
     empty: !(Number(e.amount) > 0), defaults: !!x.hasDefaultValues, file: String(x.url || ''),
   }
 }
-const CACHE_V = 4 // 4: business id, and whether each expense was paid. 2: income documents keep their can and bottle lines (packs). 3: creation time and file links, for the accountant report
+const CACHE_V = 5 // 5: advances on each income document (adv, advUsed). 4: business id, and whether each expense was paid. 2: income documents keep their can and bottle lines (packs). 3: creation time and file links, for the accountant report
 async function morningCache(force) {
   const cache = await read('cache/morning')
   let m = cache
@@ -510,14 +546,18 @@ async function calendar(sess, url) {
     c = { at: Date.now(), name: p.name || cfg.name || '', events: p.events }
     await store().setJSON('cache/calendar', c)
   }
+  // a brewer sees only the days around today, to pick the customer of today's bottling
+  if (sess.role === 'brewer') { const t = todayIL(), lo = dAdd(t, -2), hi = dAdd(t, 3); return { configured: true, at: c.at, name: c.name, events: c.events.filter(e => (e.end || e.date) >= lo && e.date <= hi).map(e => ({ id: e.id, title: e.title, date: e.date, end: e.end, time: e.time, endTime: e.endTime, allDay: e.allDay })) } }
   return { configured: true, at: c.at, name: c.name, events: c.events }
 }
 
 /* ---------- business data ---------- */
 async function state(sess) {
-  const keys = ['users', 'customers', 'suppliers', 'products', 'orders', 'stock', 'settings', 'sys/morning', 'delivery', 'runs', 'kegs', 'sys/calendar', 'deposit', 'sys/gmail', 'acct']
-  const [users, customers, suppliers, products, orders, stock, settings, mcfg, delivery, runs, kegs, calc, dep, gm, acct] = (await Promise.all(keys.map(read))).map(x => x || {})
+  if (sess.role === 'brewer') return brewerState(sess)
+  const keys = ['users', 'customers', 'suppliers', 'products', 'orders', 'stock', 'settings', 'sys/morning', 'delivery', 'runs', 'kegs', 'sys/calendar', 'deposit', 'sys/gmail', 'acct', 'bottling']
+  const [users, customers, suppliers, products, orders, stock, settings, mcfg, delivery, runs, kegs, calc, dep, gm, acct, bottling] = (await Promise.all(keys.map(read))).map(x => x || {})
   return {
+    bottling: sess.finance ? recentBottling(bottling, 120) : Object.fromEntries(Object.entries(recentBottling(bottling, 120)).map(([id, r]) => [id, { ...r, inv: r.inv ? { number: r.inv.number } : undefined }])),
     me: sess, now: Date.now(), today: todayIL(),
     users: sess.role === 'owner' ? Object.entries(users).map(([id, u]) => pubUser(id, u)) : [],
     customers, suppliers, products, orders, stock: stock.moves || [], settings,
@@ -542,7 +582,9 @@ async function saveCustomer(sess, b) {
   const areaId = await areaIdOk(b.areaId)
   await mutate('customers', d => {
     const old = d[id] || {}
-    d[id] = { ...old, name, type: clean(b.type, 30) || 'שיטה', contact: clean(b.contact, 60), phone: clean(b.phone, 30), email: clean(b.email, 120), address: clean(b.address, 160), areaId, calNames: clean(b.calNames, 100), days: clean(b.days, 60), terms: clean(b.terms, 40), notes: clean(b.notes, 1000), active: b.active !== false }
+    d[id] = { ...old, name, type: clean(b.type, 30) || 'שיטה', contact: clean(b.contact, 60), phone: clean(b.phone, 30), email: clean(b.email, 120), address: clean(b.address, 160), areaId, calNames: clean(b.calNames, 100), days: clean(b.days, 60), terms: clean(b.terms, 40), notes: clean(b.notes, 1000), active: b.active !== false,
+      // how bottles are charged: per unit (the price in the order or the product) or per liter at this price (Ben, 21.12.2026)
+      bill: b.bill === undefined ? (old.bill || 'unit') : (b.bill === 'liter' ? 'liter' : 'unit'), ppl: b.ppl === undefined ? (old.ppl || 0) : num(b.ppl, 0, 1e4) }
     delete d[id].area
     return d
   })
@@ -679,9 +721,184 @@ async function stockMove(sess, b) {
 }
 async function delMove(sess, b) {
   const id = clean(b.id, 30)
-  await mutate('stock', d => { const n = (d.moves || []).filter(m => m.id !== id || m.kind === 'delivery'); if (n.length === (d.moves || []).length) return undefined; d.moves = n; return d })
+  // a delivery leaves with its order, and a bottling with its record on the bottling screen
+  await mutate('stock', d => { const n = (d.moves || []).filter(m => m.id !== id || m.kind === 'delivery' || m.bottleId); if (n.length === (d.moves || []).length) return undefined; d.moves = n; return d })
 }
 const delFrom = key => async (sess, b) => { const id = clean(b.id, 40); await mutate(key, d => { if (!d[id]) return undefined; delete d[id]; return d }) }
+
+/* ---------- bottling: the brewer enters how many bottles were filled, and an invoice waits for Ben (Ben, 21.12.2026) ---------- */
+// A record: { at, customerId ('' = Sheeta's own beer, for stock), productId, qty, note, orderId, by, uid, createdAt,
+// st: new (waiting for an invoice) | pending (being issued) | invoiced | skip (no invoice needed) | stock, inv, skip }.
+const BOT = 'bottling'
+const OPEN_ST = ['received', 'reserved', 'ready', 'scheduled']
+const nfIL = new Intl.NumberFormat('he-IL', { maximumFractionDigits: 2 })
+const unitWord = p => { const k = String((p && p.pack) || ''); return /פחית/.test(k) ? 'פחיות' : /ארגז/.test(k) ? 'ארגזים' : /בקבוק/.test(k) ? 'בקבוקים' : /חבית/.test(k) ? 'חביות' : 'יחידות' }
+const idList = v => [...new Set((Array.isArray(v) ? v : []).map(x => clean(x, 30)).filter(Boolean))].slice(0, 60)
+// Everything still waiting, and the rest from the last `days` days.
+function recentBottling(d, days) {
+  const from = dAdd(todayIL(), -days)
+  return Object.fromEntries(Object.entries(d || {}).filter(([, r]) => r.st === 'new' || r.st === 'pending' || r.at >= from))
+}
+// What a brewer's phone gets: names of customers and beers, open orders without prices, and his own last two weeks.
+async function brewerState(sess) {
+  const [customers, products, orders, bottling, calc] = (await Promise.all(['customers', 'products', 'orders', BOT, 'sys/calendar'].map(read))).map(x => x || {})
+  const from = dAdd(todayIL(), -14)
+  return {
+    me: sess, now: Date.now(), today: todayIL(),
+    customers: Object.fromEntries(Object.entries(customers).filter(([, c]) => c.active !== false).map(([id, c]) => [id, { name: c.name, calNames: c.calNames || '', type: c.type || '' }])),
+    products: Object.fromEntries(Object.entries(products).filter(([, p]) => p.active !== false).map(([id, p]) => [id, { beer: p.beer, style: p.style || '', pack: p.pack || '', liters: p.liters || 0, line: p.line || '', active: true }])),
+    orders: Object.fromEntries(Object.entries(orders).filter(([, o]) => OPEN_ST.includes(o.status)).map(([id, o]) => [id, { no: o.no, customerId: o.customerId, due: o.due || '', status: o.status, lines: (o.lines || []).map(l => ({ productId: l.productId, desc: l.desc, qty: l.qty })) }])),
+    bottling: Object.fromEntries(Object.entries(bottling).filter(([, r]) => r.uid === sess.uid && r.at >= from).map(([id, r]) => [id, { at: r.at, customerId: r.customerId, productId: r.productId, qty: r.qty, note: r.note, st: r.st === 'pending' ? 'new' : r.st, createdAt: r.createdAt, by: r.by }])),
+    calendar: { configured: !!calc.url },
+    settings: {}, stock: [], suppliers: {}, users: [], delivery: { areas: {}, truckKegs: 40, holdDays: 30, driver: '' }, runs: {}, kegs: [],
+    morning: { configured: false, id: '' }, gmail: { configured: false, user: '' }, deposit: null, acct: null,
+  }
+}
+async function saveBottle(sess, b) {
+  const today = todayIL(), at = dOK(b.at) ? b.at : today
+  if (at > today) bad('אי אפשר להזין ביקבוק בתאריך עתידי')
+  if (at < dAdd(today, -30)) bad('אפשר להזין ביקבוק עד 30 יום אחורה')
+  const cid = clean(b.customerId, 20), pid = clean(b.productId, 20), qty = Math.round(num(b.qty, 0, 1e6))
+  if (!(qty > 0)) bad('כמה בקבוקים בוקבקו?')
+  const [customers, products, orders] = (await Promise.all(['customers', 'products', 'orders'].map(read))).map(x => x || {})
+  const c = cid ? customers[cid] : null, p = products[pid]
+  if (cid && !c) bad('הלקוח לא נמצא', 404)
+  if (!p) bad('צריך לבחור איזו בירה בוקבקה')
+  // the customer's open order with this beer (the earliest delivery date), for its price and its invoice number later
+  const o = cid ? Object.entries(orders).filter(([, x]) => x.customerId === cid && OPEN_ST.includes(x.status) && (x.lines || []).some(l => l.productId === pid)).sort((a, z) => String(a[1].due || '9999').localeCompare(String(z[1].due || '9999')))[0] : null
+  const id = 'b' + rid(), note = clean(b.note, 120)
+  const rec = { at, customerId: cid, productId: pid, qty, note, orderId: o ? o[0] : '', by: sess.name, uid: sess.uid, createdAt: Date.now(), st: cid ? 'new' : 'stock' }
+  await mutate(BOT, d => { d[id] = rec; return d })
+  await mutate('stock', d => { (d.moves = d.moves || []).push({ id: 'm' + id, at, productId: pid, qty, kind: 'packaging', note: ('ביקבוק' + (c ? ' · ' + c.name : '') + (note ? ' · ' + note : '')).slice(0, 120), by: sess.name, bottleId: id }); return d })
+  try {
+    usePubStore(pubStore())
+    await notify({ title: 'ביקבוק · ' + (c ? c.name : 'מלאי שיטה'), body: `${sess.name} הזין/ה ${nfIL.format(qty)} ${unitWord(p)} ${p.beer}${p.pack ? ' (' + p.pack + ')' : ''}${c ? '. החשבונית מוכנה לבדיקה ולהפקה' : ', למלאי'}`, tag: 'bottle-' + id, url: '/manage/#bottling' })
+  } catch (e) { console.error('notify bottling', e) }
+  return { id, orderNo: o ? o[1].no : null }
+}
+// A wrong entry. The brewer may take back only his own, from today or yesterday; an invoiced one is fixed in Morning.
+async function delBottle(sess, b) {
+  const id = clean(b.id, 30); let gone = null
+  await mutate(BOT, d => {
+    const r = d[id]; if (!r) return undefined
+    if (r.st === 'invoiced' || r.st === 'pending') bad('על הביקבוק הזה כבר הופקה חשבונית. מתקנים בחשבונית זיכוי במורנינג', 409)
+    if (sess.role === 'brewer' && (r.uid !== sess.uid || r.at < dAdd(todayIL(), -1))) bad('אפשר למחוק רק ביקבוק שהזנת היום או אתמול. לתיקון אחר פונים לבן', 403)
+    gone = r; delete d[id]; return d
+  })
+  if (gone) await mutate('stock', d => { const n = (d.moves || []).filter(m => m.bottleId !== id); if (n.length === (d.moves || []).length) return undefined; d.moves = n; return d })
+}
+// No invoice for these (Ben's call, for example beer that was already paid for), and back.
+async function skipBottle(sess, b) {
+  finGuard(sess)
+  const ids = idList(b.ids); if (!ids.length) bad('לא נבחר ביקבוק')
+  await mutate(BOT, d => {
+    let ch = false
+    for (const id of ids) {
+      const r = d[id]; if (!r || !r.customerId) continue
+      if (b.undo && r.st === 'skip') { r.st = 'new'; delete r.skip; ch = true }
+      else if (!b.undo && r.st === 'new') { r.st = 'skip'; r.skip = { why: clean(b.why, 80), by: sess.name, at: Date.now() }; ch = true }
+    }
+    return ch ? d : undefined
+  })
+}
+// One bottled line on the invoice. Per liter, the bottles stay the quantity, at the liter price times the bottle size,
+// so that the deposit report counts the bottles and the purchase tax reads the liters from "330 מ״ל" in the line.
+function bottleLine(r, c, p, orders, settings) {
+  const beer = p ? p.beer : 'בירה', pack = p ? p.pack || '' : '', warn = [], name = beer + (pack ? ' · ' + pack : '')
+  if (c && c.bill === 'liter') {
+    const ppl = +c.ppl || +settings.listPrice || 0, lpu = p ? +p.liters || 0 : 0
+    if (!(lpu > 0)) warn.push(`ב${name} לא רשום כמה ליטרים ביחידה. מתקנים במוצר, או את המחיר כאן`)
+    if (!(+c.ppl > 0)) warn.push(`ללקוח לא רשום מחיר לליטר, ולכן נלקח המחיר הסיטונאי מההגדרות (${nfIL.format(ppl)} ₪)`)
+    return { rec: r.id, desc: `${name} · ${nfIL.format(ppl)} ₪ לליטר, ${nfIL.format(r2(r.qty * lpu))} ליטר`, qty: r.qty, price: Math.round(ppl * lpu * 1e4) / 1e4, basis: 'liter', liters: r2(r.qty * lpu), warn }
+  }
+  const o = r.orderId && orders[r.orderId], ol = o && (o.lines || []).find(l => l.productId === r.productId)
+  const price = ol && +ol.price > 0 ? +ol.price : (p ? +p.price || 0 : 0)
+  if (!(price > 0)) warn.push(`אין מחיר ל${name}. מוסיפים מחיר במוצר או בהזמנה, או כותבים אותו כאן`)
+  return { rec: r.id, desc: name, qty: r.qty, price, basis: ol && +ol.price > 0 ? 'order' : 'product', orderNo: o ? o.no : null, warn }
+}
+// The invoices waiting for Ben: one per customer, with every bottling of his that has no invoice yet, and his advances.
+export function bottleDrafts({ recs, customers, products, orders, income, settings }) {
+  const by = {}
+  for (const [id, r] of Object.entries(recs || {})) if (r.st === 'new' && r.customerId) (by[r.customerId] = by[r.customerId] || []).push({ ...r, id })
+  return Object.entries(by).map(([cid, rs]) => {
+    rs.sort((a, z) => (a.at < z.at ? -1 : a.at > z.at ? 1 : (a.createdAt || 0) - (z.createdAt || 0)))
+    const c = (customers || {})[cid] || null, lines = rs.map(r => bottleLine(r, c, (products || {})[r.productId], orders || {}, settings || {}))
+    const sub = r2(lines.reduce((s, l) => s + l.qty * l.price, 0)), advs = income && c ? advOf(income, c.morningId) : []
+    const warn = [...new Set(lines.flatMap(l => l.warn))]
+    if (!c) warn.push('הלקוח נמחק מהאפליקציה')
+    else if (!c.morningId) warn.push('הלקוח לא מחובר ללקוח במורנינג, ולכן אין בדיקת מקדמות ומורנינג יפתח לקוח חדש בשם הזה. עושים "סנכרון ממורנינג" בלקוחות')
+    return {
+      customerId: cid, name: c ? c.name : 'לקוח שנמחק', morningId: c ? c.morningId || '' : '', email: c && emailOk(c.email) ? c.email : '', bill: c ? c.bill || 'unit' : 'unit',
+      recs: rs.map(r => r.id), lines: lines.map(({ warn: w, ...l }) => l), sub, adv: { avail: r2(advs.reduce((s, a) => s + a.left, 0)), docs: advs }, warn,
+    }
+  }).sort((a, z) => String(a.name).localeCompare(String(z.name), 'he'))
+}
+async function bottlingData(sess) {
+  finGuard(sess)
+  const [recs, customers, products, orders, settings, mcfg] = (await Promise.all([BOT, 'customers', 'products', 'orders', 'settings', 'sys/morning'].map(read))).map(x => x || {})
+  let income = null, morningError = ''
+  if (mcfg.id && mcfg.secret) { try { income = (await morningCache(false)).income } catch (e) { morningError = (e && e.message) || 'מורנינג לא נטען' } }
+  else morningError = 'מורנינג לא מחובר, ולכן אי אפשר לבדוק מקדמות ולהפיק את החשבונית מכאן'
+  return { at: Date.now(), drafts: bottleDrafts({ recs, customers, products, orders, income, settings }), morningError, vatRate: +settings.vatRate || 18 }
+}
+// Issue the tax invoice in Morning, from the lines Ben checked. The advance is worked out again here from a fresh read of
+// Morning, so an advance that was taken off a minute ago (here or in Morning itself) is not taken off twice.
+async function issueBottle(sess, b) {
+  finGuard(sess)
+  const cid = clean(b.customerId, 20), ids = idList(b.recs), today = todayIL()
+  if (!cid || !ids.length) bad('אין ביקבוקים לחשבונית')
+  const date = dOK(b.date) ? b.date : today; if (date > today) bad('תאריך החשבונית לא יכול להיות עתידי')
+  const due = dOK(b.due) ? b.due : ''; if (due && due < date) bad('תאריך התשלום לפני תאריך החשבונית')
+  const lines = (Array.isArray(b.lines) ? b.lines : []).slice(0, 30).map(l => ({ desc: clean(l && l.desc, 200), qty: num(l && l.qty, 0, 1e6), price: Math.round(num(l && l.price, -1e7, 1e7) * 1e4) / 1e4 })).filter(l => l.desc && l.qty > 0)
+  if (!lines.length) bad('צריך לפחות שורה אחת עם תיאור וכמות')
+  const [customers, mcfg] = await Promise.all(['customers', 'sys/morning'].map(read))
+  const c = (customers || {})[cid]; if (!c) bad('הלקוח לא נמצא', 404)
+  if (!mcfg || !mcfg.id || !mcfg.secret) bad('מורנינג לא מחובר', 412)
+  if (b.send && !emailOk(c.email)) bad('ללקוח אין כתובת מייל באפליקציה. מבטלים את השליחה, או מוסיפים לו מייל')
+  // taken first, so two clicks cannot issue two invoices; one stuck for 3 minutes may be tried again
+  const stale = r => r.st === 'pending' && Date.now() - (r.pAt || 0) > 3 * 60e3
+  await mutate(BOT, d => {
+    for (const id of ids) {
+      const r = d[id]; if (!r || r.customerId !== cid) bad('ביקבוק לא נמצא. מרעננים את המסך', 409)
+      if (r.st === 'invoiced') bad('על הביקבוק הזה כבר הופקה חשבונית ' + ((r.inv && r.inv.number) || ''), 409)
+      if (r.st === 'pending' && !stale(r)) bad('החשבונית כבר בהפקה', 409)
+      if (!['new', 'pending'].includes(r.st)) bad('הביקבוק סומן "לא צריך חשבונית". מחזירים אותו קודם', 409)
+    }
+    for (const id of ids) { d[id].st = 'pending'; d[id].pAt = Date.now(); d[id].pBy = sess.name }
+    return d
+  })
+  const back = () => mutate(BOT, d => { let ch = false; for (const id of ids) if (d[id] && d[id].st === 'pending') { d[id].st = 'new'; delete d[id].pAt; delete d[id].pBy; ch = true } return ch ? d : undefined })
+  let j, adv = 0, sub = 0
+  const advDocs = []
+  try {
+    sub = r2(lines.reduce((s, l) => s + l.qty * l.price, 0))
+    if (b.adv && c.morningId) {
+      const advs = advOf((await morningCache(true)).income, c.morningId)
+      let want = Math.min(r2(advs.reduce((s, a) => s + a.left, 0)), sub)
+      for (const a of advs) { if (want <= 0.004) break; const t = r2(Math.min(a.left, want)); advDocs.push(a); adv = r2(adv + t); want = r2(want - t) }
+    }
+    if (!(r2(sub - adv) > 0)) bad('הסכום לחשבונית אחרי הקיזוז צריך להיות גדול מאפס')
+    const [recs, P] = (await Promise.all([BOT, 'products'].map(read))).map(x => x || {})
+    const beers = [...new Set(ids.map(id => recs[id] && P[recs[id].productId] && P[recs[id].productId].beer).filter(Boolean))]
+    const income = lines.map(l => ({ description: l.desc, quantity: l.qty, price: l.price, currency: 'ILS', currencyRate: 1, vatType: 0 }))
+    if (adv > 0) income.push({ description: 'קיזוז מקדמה לפי ' + (advDocs.length === 1 ? 'חשבונית מס ' : 'חשבוניות מס ') + advDocs.map(a => a.number).join(', '), quantity: 1, price: -adv, currency: 'ILS', currencyRate: 1, vatType: 0 })
+    j = await morning('/documents', {
+      type: 305, lang: 'he', currency: 'ILS', vatType: 0, date, ...(due ? { dueDate: due } : {}), rounding: false, signed: true,
+      description: clean(b.description, 200) || ('ביקבוק ' + beers.join(', ')).slice(0, 200),
+      remarks: clean(b.remarks, 300) || (adv > 0 ? 'בניכוי מקדמה ששולמה לפי ' + advDocs.map(a => 'חשבונית מס ' + a.number).join(', ') + '.' : ''),
+      client: { ...(c.morningId ? { id: c.morningId } : {}), name: c.name, ...(c.taxId ? { taxId: c.taxId } : {}), emails: b.send ? [c.email] : [] },
+      income, payment: [],
+      ...(advDocs.length ? { linkedDocumentIds: advDocs.map(a => a.id), linkType: 'link' } : {}),
+    })
+  } catch (e) { await back().catch(() => {}); throw e }
+  const vr = (+(((await read('settings')) || {}).vatRate) || 18) / 100
+  const inv = { docId: String(j.id || ''), number: String(j.number ?? ''), pdf: (j.url && (j.url.he || j.url.origin)) || '', at: Date.now(), by: sess.name, exVat: r2(sub - adv), adv, total: Number(j.amount) || r2((sub - adv) * (1 + vr)) }
+  const orderIds = new Set()
+  await mutate(BOT, d => { for (const id of ids) if (d[id]) { d[id].st = 'invoiced'; d[id].inv = inv; delete d[id].pAt; delete d[id].pBy; if (d[id].orderId) orderIds.add(d[id].orderId) } return d })
+  if (orderIds.size && inv.number) await mutate('orders', d => { let ch = false; for (const id of orderIds) if (d[id] && !d[id].invoiceNo) { d[id].invoiceNo = inv.number; d[id].updatedAt = Date.now(); ch = true } return ch ? d : undefined })
+  await store().delete('cache/morning').catch(() => {})
+  return { number: inv.number, pdf: inv.pdf, total: inv.total }
+}
 
 /* ---------- money: what Morning does not hold ---------- */
 const finOnly = fn => async (sess, b) => { if (!sess.finance) bad('אין לך הרשאה לכספים', 403); return fn(sess, b) }
@@ -1189,6 +1406,7 @@ const ROUTES = {
   order: { fn: saveOrder }, orderdel: { fn: delOrder },
   delivery: { fn: saveDelivery }, custarea: { fn: custArea }, run: { fn: saveRun }, deliver: { fn: deliver }, keg: { fn: kegMove }, kegdel: { fn: delKegMove },
   stock: { fn: stockMove }, stockdel: { fn: delMove },
+  bottle: { fn: saveBottle }, bottledel: { fn: delBottle }, bottleskip: { fn: skipBottle }, bottleinv: { fn: issueBottle },
   manual: { fn: finOnly(addManual) }, manualdel: { fn: finOnly(delFrom('fin/manual')) },
   liters: { fn: finOnly(setLiters) }, rate: { fn: finOnly(setRate) },
   settings: { owner: true, fn: saveSettings },
@@ -1211,7 +1429,9 @@ export default async (req, context) => {
     if (req.method === 'POST' && path === 'bankfeed') return json(await bankFeed(req))
     const sess = await session(req)
     if (!sess) return json({ error: 'צריך להתחבר מחדש' }, 401)
+    if (sess.role === 'brewer' && !(req.method === 'GET' ? ['state', 'calendar'] : ['bottle', 'bottledel', 'password']).includes(path)) return json({ error: 'המשתמש שלך מיועד להזנת ביקבוק בלבד' }, 403)
     if (req.method === 'GET' && path === 'state') return json(await state(sess))
+    if (req.method === 'GET' && path === 'bottling') return json(await bottlingData(sess))
     if (req.method === 'GET' && path === 'finance') return json(await finance(sess, url))
     if (req.method === 'GET' && path === 'calendar') return json(await calendar(sess, url))
     if (req.method === 'GET' && path === 'deposit') return json(await deposit(sess, url))

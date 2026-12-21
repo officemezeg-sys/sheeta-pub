@@ -42,7 +42,7 @@ async function call(path, body, okMsg, btn) {
   finally { if (btn && btn.isConnected) btn.removeAttribute('aria-busy') }
 }
 function setTok(t) { TOK = t || ''; try { if (TOK) localStorage.setItem('sheeta.manage.tok', TOK); else localStorage.removeItem('sheeta.manage.tok') } catch (e) {} }
-function logout() { setTok(''); S = null; F = null; CAL = null; DEP = null; BK = null; closeAll(); boot() }
+function logout() { setTok(''); S = null; F = null; CAL = null; DEP = null; BK = null; BT = null; SEL = {}; closeAll(); boot() }
 async function boot() {
   if (!TOK) { try { const st = await api('status'); NEED = st.setup ? 'login' : 'setup' } catch (e) { NEED = 'login' } draw(); return }
   NEED = null; await load()
@@ -53,6 +53,7 @@ async function load() {
   if (ME().finance && S.morning.configured && !F && !FBUSY && ['home', 'money', 'customers', 'suppliers', 'orders'].includes(view)) loadFin(false)
   if (S.calendar && S.calendar.configured && !CAL && !CALBUSY && !CALERR) loadCal(false)
   if (view === 'deposit' && ME().finance && !DEPBUSY) loadDep(false, true)
+  if (view === 'bottling' && ME().finance && !BTBUSY) loadBot(false)
   if (ME().finance && S.morning.configured && !BKBUSY && (view === 'books' || (view === 'home' && !BK && !BKERR))) loadBooks(false, view !== 'books' || !!BK)
 }
 async function loadFin(force) {
@@ -686,16 +687,17 @@ function itemModal() {
 }
 
 /* ---------- drawing ---------- */
-const TABS = [['home', 'בית'], ['orders', 'הזמנות'], ['delivery', 'משלוחים'], ['calendar', 'יומן'], ['customers', 'לקוחות'], ['suppliers', 'ספקים'], ['stock', 'מוצרים ומלאי'], ['money', 'כספים'], ['books', 'דוח לרו״ח'], ['deposit', 'פיקדון'], ['settings', 'הגדרות']]
+const TABS = [['home', 'בית'], ['orders', 'הזמנות'], ['delivery', 'משלוחים'], ['calendar', 'יומן'], ['customers', 'לקוחות'], ['suppliers', 'ספקים'], ['stock', 'מוצרים ומלאי'], ['bottling', 'ביקבוק'], ['money', 'כספים'], ['books', 'דוח לרו״ח'], ['deposit', 'פיקדון'], ['settings', 'הגדרות']]
 function draw() {
   const app = $('#app')
   if (NEED === 'login' || NEED === 'setup') { $('#nav').innerHTML = ''; $('#who').innerHTML = ''; app.innerHTML = `<div class="wrap">${NEED === 'setup' ? vSetup() : vLogin()}</div>`; return }
   if (!S) return
-  const tabs = TABS.filter(([k]) => !['money', 'deposit', 'books'].includes(k) || ME().finance)
-  if (!tabs.some(([k]) => k === view)) view = 'home'
+  // a brewer has one screen: bottling
+  const tabs = isBrewer() ? [['bottling', 'ביקבוק']] : TABS.filter(([k]) => !['money', 'deposit', 'books'].includes(k) || ME().finance)
+  if (!tabs.some(([k]) => k === view)) view = isBrewer() ? 'bottling' : 'home'
   $('#nav').innerHTML = tabs.map(([k, l]) => `<a href="#${k}"${k === view ? ' aria-current="page"' : ''}>${l}</a>`).join('')
   $('#who').innerHTML = `<span class="who-n">${esc(ME().name || '')}</span><button data-act="logout">יציאה</button>`
-  const V = { home: vHome, orders: vOrders, delivery: vDelivery, calendar: vCalendar, customers: vCustomers, suppliers: vSuppliers, stock: vStock, money: vMoney, books: vBooks, deposit: vDeposit, settings: vSettings }[view]
+  const V = isBrewer() ? vBrewer : { home: vHome, orders: vOrders, delivery: vDelivery, calendar: vCalendar, customers: vCustomers, suppliers: vSuppliers, stock: vStock, bottling: vBottling, money: vMoney, books: vBooks, deposit: vDeposit, settings: vSettings }[view]
   app.innerHTML = `<div class="wrap">${V()}</div>`
 }
 function vLogin() { return `<div class="auth"><form class="card authcard stack-f" data-form="login"><h1>כניסה</h1><p class="mute" style="margin:0">ניהול מבשלת שיטה: הזמנות, לקוחות, מלאי וכספים.</p><label>מספר טלפון<input name="phone" type="tel" inputmode="tel" autocomplete="tel" dir="ltr" required></label><label>סיסמה<input name="password" type="password" autocomplete="current-password" dir="ltr" required></label><button class="btn y big">כניסה</button></form></div>` }
@@ -724,6 +726,7 @@ function vHome() {
   if (RB.un.length) al.push(`<div class="alert"><span class="pill warn">שיבוץ</span><div class="grow">${RB.un.length === 1 ? 'הזמנה פתוחה אחת' : RB.un.length + ' הזמנות פתוחות'} בלי תאריך אספקה. <a href="#delivery">למשלוחים</a></div></div>`)
   for (const [c, v] of Object.entries(RB.L)) if (v.n > 0 && v.since && days(v.since, today) > hold) al.push(`<div class="alert"><span class="pill warn">חביות</span><div class="grow">${nf0.format(v.n)} חביות אצל <b>${esc(custName(c))}</b>, הוותיקה שם ${days(v.since, today)} ימים <button class="linkbtn" data-act="kegret" data-id="${esc(c)}">איסוף</button></div></div>`)
   for (const it of (S.deposit && S.deposit.due) || []) al.push(`<div class="alert"><span class="pill ${it.late ? 'bad' : 'warn'}">פיקדון</span><div class="grow click" data-act="go" data-id="deposit">${esc(it.title)}: ${it.late ? 'באיחור, היה צריך לשלוח' : 'לשלוח'} ${it.kind === 'year' ? 'לרו״ח ולמקור ירוק' : 'למקור ירוק'} עד ${dFull(it.due)}</div></div>`)
+  { const bw = Object.values(S.bottling || {}).filter(r => r.st === 'new' && r.customerId); if (bw.length) al.unshift(`<div class="alert"><span class="pill warn">ביקבוק</span><div class="grow click" data-act="go" data-id="bottling">${bw.length === 1 ? 'ביקבוק אחד מחכה' : bw.length + ' ביקבוקים מחכים'} לחשבונית: <b>${esc([...new Set(bw.map(r => custName(r.customerId)))].join(', '))}</b>.${ME().finance ? ' <a href="#bottling">לבדיקה ולהפקה</a>' : ''}</div></div>`) }
   if (ME().finance && BK) { const n = bkCalc().issues; if (n) al.unshift(`<div class="alert"><span class="pill bad">רו״ח</span><div class="grow click" data-act="go" data-id="books">${n === 1 ? 'דבר אחד פתוח' : n + ' דברים פתוחים'} בדוח לרו״ח: טיוטות במורנינג, מיילים שלא הגיעו למורנינג או מסמכים שלא נשלחו. <a href="#books">לדוח</a></div></div>`) }
   let money = ''
   if (ME().finance && FIN) {
@@ -822,7 +825,7 @@ function vStock() {
   return `<div class="hd"><h1>מוצרים ומלאי</h1><span class="sp"></span><button class="btn" data-act="move" data-id="packaging">אריזה</button><button class="btn" data-act="move" data-id="adjust">תיקון מלאי</button><button class="btn y" data-act="prod">מוצר חדש</button></div>
   <div class="card scroll"><table class="t2"><thead><tr><th>מוצר</th><th>קו</th><th class="n">מחיר</th><th class="n">במלאי</th><th class="n">שמור להזמנות</th><th class="n">פנוי</th><th class="n">רצפה</th></tr></thead><tbody>${rows.map(r => `<tr class="click" data-act="prod" data-id="${esc(r.id)}"><td>${esc(prodName(r.p))}${r.p.active === false ? ' <span class="pill">לא פעיל</span>' : ''}<div class="small mute">${esc(r.p.style || '')}</div></td><td>${esc(r.p.line || '')}</td><td class="n">${money(r.p.price)}${r.p.liters ? `<div class="small mute">${money1(r.p.price / r.p.liters)} לליטר</div>` : ''}</td><td class="n">${int(r.hand)}</td><td class="n">${int(r.res)}</td><td class="n"><b class="${r.free < 0 || (r.p.floor > 0 && r.free < r.p.floor) ? 'neg' : ''}">${int(r.free)}</b></td><td class="n">${r.p.floor ? int(r.p.floor) : '—'}</td></tr>`).join('') || '<tr><td colspan="7" class="mute">אין מוצרים</td></tr>'}</tbody></table></div>
   <p class="small mute">"שמור להזמנות" הוא מה שבהזמנות שעוד לא נמסרו. כשמסמנים הזמנה "נמסרה", הכמות יורדת מהמלאי לבד. "אריזה" מוסיפה למלאי את מה שמולא בפועל.</p>
-  <div class="sec"><h2>תנועות אחרונות</h2><div class="card scroll">${moves.length ? `<table class="t2"><thead><tr><th>תאריך</th><th>מוצר</th><th>סוג</th><th class="n">כמות</th><th></th></tr></thead><tbody>${moves.map(m => `<tr><td class="t">${dHe(m.at)}</td><td>${esc(prodName(S.products[m.productId]))}</td><td>${{ packaging: 'אריזה', adjust: 'תיקון', delivery: 'מסירה' }[m.kind] || ''}${m.orderId && S.orders[m.orderId] ? ' · הזמנה ' + S.orders[m.orderId].no : ''}${m.note ? ' · ' + esc(m.note) : ''}</td><td class="n">${int(m.qty)}</td><td>${m.kind !== 'delivery' ? `<button class="linkbtn" data-act="movedel" data-id="${esc(m.id)}">מחיקה</button>` : ''}</td></tr>`).join('')}</tbody></table>` : '<p class="mute" style="margin:0">עוד אין תנועות. מתחילים עם "אריזה" או "תיקון מלאי" כדי להזין את מה שיש היום.</p>'}</div></div>`
+  <div class="sec"><h2>תנועות אחרונות</h2><div class="card scroll">${moves.length ? `<table class="t2"><thead><tr><th>תאריך</th><th>מוצר</th><th>סוג</th><th class="n">כמות</th><th></th></tr></thead><tbody>${moves.map(m => `<tr><td class="t">${dHe(m.at)}</td><td>${esc(prodName(S.products[m.productId]))}</td><td>${{ packaging: 'אריזה', adjust: 'תיקון', delivery: 'מסירה' }[m.kind] || ''}${m.orderId && S.orders[m.orderId] ? ' · הזמנה ' + S.orders[m.orderId].no : ''}${m.note ? ' · ' + esc(m.note) : ''}</td><td class="n">${int(m.qty)}</td><td>${m.bottleId ? '<a class="small" href="#bottling">בביקבוק</a>' : m.kind !== 'delivery' ? `<button class="linkbtn" data-act="movedel" data-id="${esc(m.id)}">מחיקה</button>` : ''}</td></tr>`).join('')}</tbody></table>` : '<p class="mute" style="margin:0">עוד אין תנועות. מתחילים עם "אריזה" או "תיקון מלאי" כדי להזין את מה שיש היום.</p>'}</div></div>`
 }
 
 // The period on the money tab: a month, a quarter, a year, since the start, or dates of one's own.
@@ -897,7 +900,112 @@ function vSettings() {
    <div><button class="btn">שמירה</button></div><p class="small mute" style="margin:0">כתובת ההוצאות של מורנינג נמצאת במורנינג בהוצאות ← "העלאת הוצאות במייל". התאריך: מאז שהופעל במורנינג "העתק מכל מסמך הנהלת חשבונות שהפקתי". אם מכבים את זה במורנינג, מוחקים כאן את התאריך, והאפליקציה תשלח גם את מסמכי ההכנסה.</p></form>` : ''}
   <form class="card stack-f" data-form="settings"><h2>מחירים וחישובים</h2><div class="f2"><label>מחיר סיטונאי לליטר (₪)<input name="listPrice" type="number" step="0.5" value="${esc(S.settings.listPrice || 18)}"></label><label>ליטרים בחבית<input name="kegLiters" type="number" value="${esc(S.settings.kegLiters || 20)}"></label><label>מע״מ (%)<input name="vatRate" type="number" value="${esc(S.settings.vatRate || 18)}"></label></div><div><button class="btn">שמירה</button></div></form>` : ''}
   <form class="card stack-f" data-form="password"><h2>הסיסמה שלי</h2><label>הסיסמה הנוכחית<input name="old" type="password" autocomplete="current-password" dir="ltr" required></label><label>סיסמה חדשה, לפחות 6 תווים<input name="password" type="password" autocomplete="new-password" dir="ltr" required minlength="6"></label><div><button class="btn">החלפה</button></div></form></div>
-  ${own ? `<div class="card"><div class="hd"><h2>מי נכנס למערכת</h2><span class="sp"></span><button class="btn sm y" data-act="user">משתמש חדש</button></div><div class="list">${S.users.map(u => `<div class="li click" data-act="user" data-id="${esc(u.id)}"><div class="grow"><b>${esc(u.name)}</b> <span class="small mute t">${esc(u.phone)}</span><div class="small mute">${u.role === 'owner' ? 'בעלים, רואה הכול' : (u.finance ? 'רואה הכול, כולל כספים' : 'רואה הכול חוץ מכספים')}</div></div>${u.active ? '' : '<span class="pill bad">מנותק</span>'}</div>`).join('')}</div><p class="small mute">כל אחד נכנס עם הטלפון שלו וסיסמה. את הסיסמה הראשונה אתה קובע, והוא יכול להחליף אותה בהגדרות.</p></div>` : '<div class="card"><h2>מה אפשר לשנות כאן</h2><p style="margin:0">החיבור למורנינג, המחירים והמשתמשים בידי בן.</p></div>'}</div>`
+  ${own ? `<div class="card"><div class="hd"><h2>מי נכנס למערכת</h2><span class="sp"></span><button class="btn sm y" data-act="user">משתמש חדש</button></div><div class="list">${S.users.map(u => `<div class="li click" data-act="user" data-id="${esc(u.id)}"><div class="grow"><b>${esc(u.name)}</b> <span class="small mute t">${esc(u.phone)}</span><div class="small mute">${u.role === 'owner' ? 'בעלים, רואה הכול' : u.role === 'brewer' ? 'מבשל: רק הזנת ביקבוק' : (u.finance ? 'רואה הכול, כולל כספים' : 'רואה הכול חוץ מכספים')}</div></div>${u.active ? '' : '<span class="pill bad">מנותק</span>'}</div>`).join('')}</div><p class="small mute">כל אחד נכנס עם הטלפון שלו וסיסמה. את הסיסמה הראשונה אתה קובע, והוא יכול להחליף אותה בהגדרות.</p></div>` : '<div class="card"><h2>מה אפשר לשנות כאן</h2><p style="margin:0">החיבור למורנינג, המחירים והמשתמשים בידי בן.</p></div>'}</div>`
+}
+
+/* ---------- bottling: the brewer enters how many bottles were filled; Ben checks the invoice and issues it (Ben, 21.12.2026) ---------- */
+let BT = null, BTERR = '', BTBUSY = false
+async function loadBot(force) {
+  if (BTBUSY || !ME().finance) return; BTBUSY = true; BTERR = ''
+  try { BT = await api('bottling'); BT.loadedAt = Date.now(); if (force) toast('עודכן') }
+  catch (e) { if (!e.quiet) BTERR = e.msg || 'הביקבוקים לא נטענו' }
+  finally { BTBUSY = false; draw(); paintM() }
+}
+const isBrewer = () => ME().role === 'brewer'
+const nf4 = new Intl.NumberFormat('he-IL', { minimumFractionDigits: 2, maximumFractionDigits: 4 }) // a price per bottle at a liter price, such as 6.765
+const money2 = v => ok(v) ?`<span class="t">${v < 0 ? '−' : ''}${nf2.format(Math.abs(v))} ₪</span>` : '—'
+const unitW = p => { const k = String((p && p.pack) || ''); return /פחית/.test(k) ? 'פחיות' : /ארגז/.test(k) ? 'ארגזים' : /בקבוק/.test(k) ? 'בקבוקים' : /חבית/.test(k) ? 'חביות' : 'יחידות' }
+const BST = { new: ['מחכה לחשבונית', 'warn'], pending: ['בהפקה', 'warn'], invoiced: ['הופקה חשבונית', 'ok'], skip: ['בלי חשבונית', ''], stock: ['למלאי של שיטה', 'ok'] }
+const bstPill = r => { const s = BST[r.st] || [r.st, '']; return `<span class="pill ${s[1]}">${esc(isBrewer() && r.st === 'new' ? 'נשלח לבן' : isBrewer() && r.st === 'invoiced' ? 'בן הוציא חשבונית' : s[0])}</span>` }
+const botCust = r => (r.customerId ? custName(r.customerId) : 'מלאי שיטה')
+const botBeer = r => (S.products[r.productId] ? S.products[r.productId].beer : 'בירה')
+// today's bottling in the shared calendar, so the customer is one tap away
+const packToday = () => (CAL ? calEvents().filter(e => e.kind === 'pack' && e.date <= S.today && e.end >= S.today) : [])
+// The form, on the brewer's phone and in a modal for Ben and Ido. SEL.bc/bp keep the choices while it is drawn again.
+function bottleForm(inModal) {
+  const cs = Object.entries(S.customers || {}).filter(([, c]) => c.active !== false).sort((a, b) => String(a[1].name).localeCompare(String(b[1].name), 'he'))
+  const cur = SEL.bc || '', ords = cur && cur !== '_' ? Object.values(S.orders || {}).filter(o => o.customerId === cur && OPEN.includes(o.status)) : []
+  const want = new Set(ords.flatMap(o => (o.lines || []).map(l => l.productId)).filter(Boolean))
+  const keg = p => (/חבית/.test(p.pack || '') ? 1 : 0)
+  const ps = Object.entries(S.products || {}).filter(([, p]) => p.active !== false).sort((a, b) => (want.has(b[0]) - want.has(a[0])) || (keg(a[1]) - keg(b[1])) || String(a[1].beer).localeCompare(String(b[1].beer)))
+  const pcur = SEL.bp && S.products[SEL.bp] ? SEL.bp : ((ps.find(([k]) => want.has(k)) || ps[0] || [''])[0])
+  const opt = ([k, p]) => `<option value="${esc(k)}"${k === pcur ? ' selected' : ''}>${esc(prodName(p))}</option>`
+  const pick = packToday(), F0 = SEL.bf || {}
+  return `<form class="stack-f" data-form="bottle"${inModal ? ' data-m="1"' : ''}>
+   ${pick.length ? `<div><div class="small mute" style="margin-bottom:6px">היום ביומן</div><div class="stack-f" style="gap:6px">${pick.map(e => `<button type="button" class="ev k-pack" data-act="botpick" data-id="${esc(e.cid || '')}" style="font-size:15px;padding:8px 10px">${esc(e.title)}${e.cid ? '' : ' <span class="small mute">(לא זוהה לקוח)</span>'}</button>`).join('')}</div></div>` : ''}
+   <label>למי בוקבק<select name="customerId" required><option value="">בחירה…</option><option value="_"${cur === '_' ? ' selected' : ''}>בירות שיטה, למלאי (בלי לקוח)</option>${cs.map(([k, c]) => `<option value="${esc(k)}"${k === cur ? ' selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>
+   ${ords.length ? `<p class="small mute" style="margin:-6px 0 0">בהזמנה פתוחה: ${esc(ords.map(o => linesTxt(o)).join(' · '))}</p>` : ''}
+   <label data-nokeep>איזו בירה${ps.length ? `<select name="productId" required>${want.size ? `<optgroup label="בהזמנה של הלקוח">${ps.filter(([k]) => want.has(k)).map(opt).join('')}</optgroup><optgroup label="כל הבירות">${ps.filter(([k]) => !want.has(k)).map(opt).join('')}</optgroup>` : ps.map(opt).join('')}</select>` : '<div class="small" style="margin-top:6px">עוד אין מוצרים. בן מוסיף אותם ב"מוצרים ומלאי".</div>'}</label>
+   <label><span id="bqlbl">כמה ${esc(unitW(S.products[pcur]))} בדיוק</span><input name="qty" type="number" inputmode="numeric" min="1" step="1" required value="${esc(F0.qty || '')}" style="font-size:28px;min-height:64px;text-align:center" placeholder="0"></label>
+   <div class="f2"><label>תאריך הביקבוק<input type="date" name="at" value="${esc(F0.at || S.today)}" max="${S.today}" min="${addDays(S.today, -30)}" required></label><label>אצווה או הערה<input name="note" maxlength="120" value="${esc(F0.note || '')}" placeholder="למשל מספר אצווה"></label></div>
+   <button class="btn y big">${isBrewer() ? 'שמירה ושליחה לבן' : 'שמירה'}</button>
+   <p class="small mute" style="margin:0">${isBrewer() ? 'בן מקבל הודעה, והחשבונית ללקוח מחכה אצלו לבדיקה.' : 'נכנס למלאי של הבירה. ביקבוק ללקוח מחכה לחשבונית במסך הביקבוק.'}</p></form>`
+}
+// Keep what was typed when the form is drawn again after choosing a customer.
+function keepBottle(f) { SEL.bf = { qty: f.qty.value, at: f.at.value, note: f.note.value } }
+function redrawBottle(f) { if (f.dataset.m) paintM(); else { draw(); const q = document.querySelector('form[data-form=bottle] [name=qty]'); if (q && !q.value && matchMedia('(min-width:700px)').matches) q.focus({ preventScroll: true }) } }
+const pwForm = () => `<form class="stack-f" data-form="password"><label>הסיסמה הנוכחית<input name="old" type="password" autocomplete="current-password" dir="ltr" required></label><label>סיסמה חדשה, לפחות 6 תווים<input name="password" type="password" autocomplete="new-password" dir="ltr" required minlength="6"></label><div><button class="btn">החלפה</button></div></form>`
+// The brewer's whole app: the form, and what he entered in the last two weeks.
+function vBrewer() {
+  const mine = Object.entries(S.bottling || {}).sort((a, b) => (b[1].createdAt || 0) - (a[1].createdAt || 0))
+  return `<div class="hd"><h1>ביקבוק</h1></div>
+  ${SEL.bdone ? `<div class="note" style="background:color-mix(in srgb,var(--ok) 16%,var(--card))"><span><b>נשמר ונשלח לבן:</b> ${esc(SEL.bdone)}</span></div>` : ''}${calNote()}
+  <div class="g2"><div class="card">${bottleForm(false)}</div>
+  <div class="stack-f"><div class="card"><h2 style="margin-bottom:8px">מה הזנת לאחרונה</h2>${mine.length ? `<div class="list">${mine.map(([id, r]) => `<div class="li"><div class="grow"><b class="t">${nf0.format(r.qty)}</b> ${esc(unitW(S.products[r.productId]))} ${esc(botBeer(r))} · ${esc(botCust(r))}<div class="small mute">${dHe(r.at)}${r.note ? ' · ' + esc(r.note) : ''}</div></div><div style="display:flex;flex-direction:column;align-items:flex-end">${bstPill(r)}${r.at >= addDays(S.today, -1) && ['new', 'stock'].includes(r.st) ? `<button class="linkbtn" data-act="botdel" data-id="${esc(id)}">מחיקה</button>` : ''}</div></div>`).join('')}</div>` : '<p class="mute" style="margin:0">עוד לא הזנת ביקבוק.</p>'}
+   <p class="small mute" style="margin:10px 0 0">טעית? מוחקים ומזינים שוב, באותו יום או למחרת. אחר כך מתקנים דרך בן.</p></div>
+  <details class="card"><summary style="cursor:pointer;min-height:32px">החלפת הסיסמה שלי</summary><div style="margin-top:12px">${pwForm()}</div></details></div></div>`
+}
+// Ben and Ido: the invoices waiting, one per customer, and every bottling of the last months.
+function vBottling() {
+  const fin = ME().finance, recs = Object.entries(S.bottling || {}).sort((a, b) => (a[1].at < b[1].at ? 1 : a[1].at > b[1].at ? -1 : (b[1].createdAt || 0) - (a[1].createdAt || 0)))
+  const waiting = recs.filter(([, r]) => r.st === 'new' || r.st === 'pending')
+  let inv = ''
+  if (fin) {
+    if (BTERR) inv = `<div class="note"><span><b>לא נטען:</b> ${esc(BTERR)}</span><span class="sp"></span><button class="btn sm" data-act="botreload">שוב</button></div>`
+    else if (!BT) inv = `<div class="note">${BTBUSY ? 'טוען את החשבוניות ובודק מקדמות במורנינג…' : ''}</div>`
+    else inv = (BT.morningError ? `<div class="note"><span>${esc(BT.morningError)}</span></div>` : '') + (BT.drafts.length ? `<div class="grid">${BT.drafts.map(draftCard).join('')}</div>` : '<div class="empty">אין ביקבוק שמחכה לחשבונית.</div>')
+  }
+  return `<div class="hd"><h1>ביקבוק</h1><span class="sp"></span>${fin ? '<button class="btn sm" data-act="botreload">רענון</button>' : ''}<button class="btn y" data-act="botnew">הזנת ביקבוק</button></div>
+  ${fin ? `<div class="sec" style="margin-top:0"><h2>מחכה לחשבונית</h2>${inv}</div>` : (waiting.length ? `<div class="note">${waiting.length === 1 ? 'ביקבוק אחד מחכה' : waiting.length + ' ביקבוקים מחכים'} לחשבונית אצל בן.</div>` : '')}
+  <div class="sec"><h2>ביקבוקים אחרונים</h2><div class="card scroll">${recs.length ? `<table class="t2 stack"><thead><tr><th>תאריך</th><th>מי הזין</th><th>לקוח</th><th>בירה</th><th class="n">כמות</th><th>מצב</th><th></th></tr></thead><tbody>${recs.map(([id, r]) => `<tr><td class="t" data-l="תאריך">${dHe(r.at)}</td><td data-l="מי הזין">${esc(r.by || '')}</td><td data-l="לקוח">${esc(botCust(r))}${r.orderId && S.orders[r.orderId] ? `<div class="small mute">הזמנה ${S.orders[r.orderId].no}</div>` : ''}</td><td data-l="בירה">${esc(prodName(S.products[r.productId]))}${r.note ? `<div class="small mute">${esc(r.note)}</div>` : ''}</td><td class="n" data-l="כמות">${int(r.qty)}</td><td data-l="מצב">${bstPill(r)}${r.inv ? ` <span class="t small">${esc(r.inv.number)}</span>${r.inv.pdf ? ` <a class="small" href="${esc(r.inv.pdf)}" target="_blank" rel="noopener">PDF</a>` : ''}` : ''}${r.skip && r.skip.why ? `<div class="small mute">${esc(r.skip.why)}</div>` : ''}</td><td data-l="">${r.st === 'skip' && fin ? `<button class="linkbtn" data-act="botunskip" data-id="${esc(id)}">להחזיר לחשבונית</button> ` : ''}${['new', 'stock', 'skip'].includes(r.st) ? `<button class="linkbtn" data-act="botdel" data-id="${esc(id)}">מחיקה</button>` : ''}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">עוד אין ביקבוקים. המבשל מזין אותם מהטלפון שלו, או "הזנת ביקבוק" כאן.</div>'}</div>
+  <p class="small mute">כל ביקבוק נכנס למלאי של הבירה. ביקבוק ללקוח מחכה לחשבונית, וכל הביקבוקים של אותו לקוח נכנסים לחשבונית אחת. מחיקה מוציאה גם מהמלאי. כדי שהמבשל יזין מהטלפון שלו, מוסיפים לו בהגדרות משתמש בתפקיד "מבשל".</p></div>`
+}
+function draftCard(d) {
+  const vr = (BT.vatRate || 18) / 100, adv = Math.min(d.adv.avail, d.sub), ex = d.sub - adv
+  return `<div class="card"><div class="hd" style="margin-bottom:6px"><h2>${esc(d.name)}</h2><span class="sp"></span><span class="pill">${d.bill === 'liter' ? 'לפי ליטר' : 'לפי יחידה'}</span></div>
+   ${d.warn.map(w => `<p class="small" style="margin:0 0 6px;color:var(--warn)">${esc(w)}</p>`).join('')}
+   <table class="t2"><tbody>${d.lines.map(l => `<tr><td>${esc(l.desc)}</td><td class="n"><span class="t">${nf0.format(l.qty)} × ${nf4.format(l.price)}</span></td><td class="n">${money2(l.qty * l.price)}</td></tr>`).join('')}
+   ${adv > 0 ? `<tr><td>קיזוז מקדמה, חשבונית ${esc(d.adv.docs.map(a => a.number).join(', '))}</td><td></td><td class="n neg">${money2(-adv)}</td></tr>` : ''}</tbody>
+   <tfoot><tr><td>בלי מע״מ</td><td></td><td class="n">${money2(ex)}</td></tr><tr><td>כולל מע״מ</td><td></td><td class="n">${money2(ex * (1 + vr))}</td></tr></tfoot></table>
+   <div class="hd" style="margin:12px 0 0"><button class="btn y" data-act="botinv" data-id="${esc(d.customerId)}">לבדיקה והפקה</button><span class="sp"></span><button class="btn sm" data-act="botskip" data-id="${esc(d.customerId)}">לא צריך חשבונית</button></div></div>`
+}
+let BL = null // the invoice lines Ben is checking
+const eom = () => { const [y, m] = S.today.split('-').map(Number); return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10) }
+function botInvModal(cid) {
+  const d = BT && BT.drafts.find(x => x.customerId === cid); if (!d) return
+  BL = d.lines.map(l => ({ desc: l.desc, qty: l.qty, price: l.price }))
+  const beers = [...new Set(d.recs.map(id => S.bottling[id] && S.products[S.bottling[id].productId] && S.products[S.bottling[id].productId].beer).filter(Boolean))]
+  openM(() => {
+    const vr = (BT.vatRate || 18) / 100, sub = r2(sum(BL, l => l.qty * l.price))
+    const box = document.querySelector('#mbody form[data-form=botinv] [name=adv]'), useAdv = box ? box.checked : d.adv.avail > 0
+    const adv = useAdv ? Math.min(d.adv.avail, sub) : 0, ex = sub - adv
+    return `<h2>חשבונית מס · ${esc(d.name)}</h2><p class="mute" style="margin-top:4px">${d.recs.length === 1 ? 'ביקבוק אחד' : d.recs.length + ' ביקבוקים'}: ${esc(d.recs.map(id => { const r = S.bottling[id]; return r ? dHe(r.at) + ' · ' + nf0.format(r.qty) + ' ' + botBeer(r) : '' }).join(' | '))}</p>
+    <form class="stack-f" data-form="botinv" data-id="${esc(cid)}">
+    <div><div data-nokeep>${BL.map((l, i) => `<div class="bline"><label>תיאור השורה<input name="bd" data-i="${i}" value="${esc(l.desc)}" maxlength="200"></label><div class="bnums"><label>כמות<input name="bq" data-i="${i}" type="number" min="0" step="any" inputmode="decimal" value="${esc(l.qty)}"></label><label>מחיר ליחידה<input name="br" data-i="${i}" type="number" step="any" inputmode="decimal" value="${esc(l.price)}"></label><div class="btot">סה״כ<b>${money2(l.qty * l.price)}</b></div></div><div style="margin-top:-6px"><button type="button" class="linkbtn small" data-act="bldel" data-id="${i}" style="min-height:32px">הסרת השורה</button></div></div>`).join('')}</div>
+     <button type="button" class="linkbtn" data-act="bladd">+ שורה</button></div>
+    <div class="card sand list" style="padding:6px 14px"><div class="li"><span class="grow">סכום השורות</span><b>${money2(sub)}</b></div>
+     ${d.adv.avail > 0 ? `<div class="li"><label class="chk grow" style="margin:0"><input type="checkbox" name="adv"${useAdv ? ' checked' : ''}> קיזוז מקדמה שעוד לא קוזזה: ${esc(d.adv.docs.map(a => 'חשבונית ' + a.number + ', ' + nf2.format(a.left) + ' ₪').join(' · '))}</label><b class="neg">${adv ? money2(-adv) : ''}</b></div>` : ''}
+     <div class="li"><span class="grow">בלי מע״מ</span><b>${money2(ex)}</b></div><div class="li"><span class="grow">מע״מ ${Math.round(vr * 100)}%</span><b>${money2(ex * vr)}</b></div><div class="li"><span class="grow"><b>לתשלום</b></span><b style="font-size:20px">${money2(ex * (1 + vr))}</b></div></div>
+    ${d.warn.map(w => `<p class="small" style="margin:0;color:var(--warn)">${esc(w)}</p>`).join('')}
+    <div class="f2"><label>תאריך החשבונית<input type="date" name="date" value="${S.today}" max="${S.today}" required></label><label>לתשלום עד<input type="date" name="due" value="${eom()}"></label><label>תיאור<input name="description" maxlength="200" value="${esc('ביקבוק ' + beers.join(', '))}"></label></div>
+    ${d.email ? `<label class="chk small"><input type="checkbox" name="send"> לשלוח את החשבונית ללקוח במייל: <span dir="ltr">${esc(d.email)}</span></label>` : '<p class="small mute" style="margin:0">ללקוח אין מייל באפליקציה, אז החשבונית לא תישלח אליו מכאן. אפשר לשלוח אותה ממורנינג.</p>'}
+    <div><button class="btn y">הפקת חשבונית המס במורנינג</button></div>
+    <p class="small mute" style="margin:0">המחירים בלי מע״מ. אחרי ההפקה אי אפשר למחוק את החשבונית, רק לבטל אותה בחשבונית זיכוי, אז כדאי לעבור על הפרטים. הכפתור מבקש אישור בלחיצה שנייה.</p></form>`
+  })
+}
+function readBL() { const b = $('#mbody'); b.querySelectorAll('[name=bd]').forEach(el => { BL[+el.dataset.i].desc = el.value }); b.querySelectorAll('[name=bq]').forEach(el => { BL[+el.dataset.i].qty = +el.value || 0 }); b.querySelectorAll('[name=br]').forEach(el => { BL[+el.dataset.i].price = +el.value || 0 }) }
+function invDoneModal(j, name) {
+  openM(() => `<h2>חשבונית מס ${esc(j.number || '')} הופקה</h2><p>${esc(name)} · ${money2(j.total)} כולל מע״מ.</p>${j.pdf ? `<p><a class="btn y" href="${esc(j.pdf)}" target="_blank" rel="noopener">פתיחת החשבונית</a></p>` : ''}<p class="small mute" style="margin:0">היא נשמרה במורנינג, והמספר שלה נרשם בביקבוקים ובהזמנה של הלקוח.</p>`)
 }
 
 /* ---------- forms in a modal ---------- */
@@ -947,7 +1055,9 @@ function custModal(id) {
     return `<h2>${c ? esc(c.name) : 'לקוח חדש'}</h2><form class="stack-f" data-form="cust" data-id="${esc(id || '')}" style="margin-top:14px">
     <div class="f2"><label>שם<input name="name" value="${esc(c ? c.name : '')}" required maxlength="120"></label><label>סוג${sel('type', ['שיטה', 'פרייבט לייבל', 'מזג', 'אחר'], c ? c.type : 'שיטה')}</label><label>איש קשר<input name="contact" value="${esc(c ? c.contact : '')}"></label><label>טלפון<input name="phone" type="tel" dir="ltr" value="${esc(c ? c.phone : '')}"></label></div>
     <div class="f2"><label>כתובת<input name="address" value="${esc(c ? c.address : '')}"></label><label>אזור משלוח${areaList().length ? sel('areaId', [['', 'בלי אזור'], ...areaList().map(([k, a]) => [k, a.name + ' · ' + areaDays(a)])], c ? custArea(c) : '') : `<div class="small" style="margin-top:8px">עוד אין אזורים. <button type="button" class="linkbtn" data-act="areas" style="min-height:0">הגדרת אזורים</button></div>`}${c && !custArea(c) && c.area ? `<span class="small">היה כתוב: ${esc(c.area)}</span>` : ''}</label><label>שעות קבלת סחורה<input name="days" value="${esc(c ? c.days : '')}" placeholder="למשל עד 12:00"></label><label>תנאי תשלום${sel('terms', ['', 'מזומן', 'שוטף', 'שוטף+30', 'שוטף+60', 'מקדמה'], c ? c.terms : '')}</label></div>
-    <div class="f2"><label>מייל<input name="email" type="email" dir="ltr" value="${esc(c ? c.email : '')}"></label><label>איך כתוב ביומן<input name="calNames" value="${esc(c ? c.calNames || '' : '')}" placeholder="למשל מצוקי, דרגות"></label></div><label>הערות<textarea name="notes">${esc(c ? c.notes : '')}</textarea></label>
+    <div class="f2"><label>מייל<input name="email" type="email" dir="ltr" value="${esc(c ? c.email : '')}"></label><label>איך כתוב ביומן<input name="calNames" value="${esc(c ? c.calNames || '' : '')}" placeholder="למשל מצוקי, דרגות"></label></div>
+    ${ME().finance ? `<div class="f2"><label>חיוב על ביקבוק${sel('bill', [['unit', 'לפי יחידה: המחיר בהזמנה או במוצר'], ['liter', 'לפי ליטר']], c ? c.bill || 'unit' : 'unit')}</label><label>מחיר לליטר, בלי מע״מ (₪)<input name="ppl" type="number" min="0" step="0.01" value="${esc(c && c.ppl ? c.ppl : '')}" placeholder="למשל 20.5"></label></div><p class="small mute" style="margin:-6px 0 0">כך מחושבת החשבונית שמחכה אחרי ביקבוק. לפי ליטר: מספר הבקבוקים × המחיר לליטר × גודל הבקבוק. מקדמה ששולמה במורנינג מקוזזת לבד.</p>` : ''}
+    <label>הערות<textarea name="notes">${esc(c ? c.notes : '')}</textarea></label>
     <div class="hd"><button class="btn y">שמירה</button>${c && c.morningId ? '<span class="small mute">מחובר ללקוח במורנינג</span>' : ''}</div></form>
     ${c ? `<div class="sec"><div class="kpis two">${kpi('חביות אצלו', nf0.format(k))}${kpi('חוב פתוח', F ? money(custDebt(c)) : '…', 'כולל מע״מ, ממורנינג')}</div>
     ${docs.length ? `<h2 style="margin-bottom:8px">חשבוניות פתוחות</h2><div class="list">${docs.map(d => `<div class="li"><span class="grow">${esc(d.typeName)} ${esc(d.number)} · ${dHe(d.date)}</span>${money(d.opened)}</div>`).join('')}</div>` : ''}
@@ -986,8 +1096,8 @@ function userModal(id) {
   openM(() => {
     const u = id ? S.users.find(x => x.id === id) : null
     return `<h2>${u ? esc(u.name) : 'משתמש חדש'}</h2><form class="stack-f" data-form="user" data-id="${esc(id || '')}" style="margin-top:14px"><div class="f2"><label>שם<input name="name" value="${esc(u ? u.name : '')}" required></label><label>טלפון<input name="phone" type="tel" dir="ltr" value="${esc(u ? u.phone : '')}" required></label><label>${u ? 'סיסמה חדשה (רק אם מחליפים)' : 'סיסמה ראשונה'}<input name="password" type="password" dir="ltr" autocomplete="new-password" ${u ? '' : 'required'} minlength="6"></label></div>
-    ${u && u.role === 'owner' ? '' : `<label class="chk"><input type="checkbox" name="finance" ${!u || u.finance ? 'checked' : ''}> רואה גם את הכספים</label><label class="chk"><input type="checkbox" name="active" ${!u || u.active ? 'checked' : ''}> יכול להיכנס</label>`}
-    <div><button class="btn y">שמירה</button></div><p class="small mute" style="margin:0">שולחים לו את הקישור לאפליקציה ואת הסיסמה הראשונה. הוא נכנס עם הטלפון שלו.</p></form>`
+    ${u && u.role === 'owner' ? '' : `<label>תפקיד${sel('role', [['partner', 'שותף: הזמנות, לקוחות, מלאי ועוד'], ['brewer', 'מבשל: רק הזנת ביקבוק מהטלפון']], u ? u.role : 'partner')}</label><label class="chk"><input type="checkbox" name="finance" ${!u || u.finance ? 'checked' : ''}> רואה גם את הכספים (לא חל על מבשל)</label><label class="chk"><input type="checkbox" name="active" ${!u || u.active ? 'checked' : ''}> יכול להיכנס</label>`}
+    <div><button class="btn y">שמירה</button></div><p class="small mute" style="margin:0">שולחים לו את הקישור לאפליקציה (<span dir="ltr">${esc(location.origin)}/manage/</span>) ואת הסיסמה הראשונה. הוא נכנס עם הטלפון שלו. מבשל רואה רק את מסך הביקבוק, בלי מחירים ובלי כספים.</p></form>`
   })
 }
 function litModal(id) {
@@ -1058,6 +1168,16 @@ const A = {
   depunsenty: async (y, b) => { if (!armed(b)) return; if (await call('depsent', { y, undo: true }, 'הסימון בוטל', b)) loadDep(false, true) },
   depskip: async (k, b) => { const R = depQ(); if (R && await call('depskip', { q: R.q, key: k, skip: b.dataset.s === '1' }, b.dataset.s === '1' ? 'השורה לא תיספר' : 'השורה נספרת שוב', b)) loadDep(false, true) },
   depextradel: async (id, b) => { if (await call('depextradel', { q: b.dataset.q, id }, 'נמחק', b)) loadDep(false, true) },
+  // bottling
+  botnew: () => { SEL.bc = ''; SEL.bp = ''; SEL.bf = null; openM(() => `<h2>הזנת ביקבוק</h2><div style="margin-top:14px">${bottleForm(true)}</div>`) },
+  botpick: (cid, b) => { const f = b.closest('form'); if (!cid) { toast('הלקוח לא זוהה בכותרת ביומן. בוחרים אותו ברשימה'); return } if (!f) return; keepBottle(f); f.customerId.value = cid; SEL.bc = cid; SEL.bp = ''; redrawBottle(f) },
+  botdel: async (id, b) => { if (!armed(b)) return; if (await call('bottledel', { id }, 'הביקבוק נמחק, וגם ירד מהמלאי', b) && ME().finance) loadBot(false) },
+  botreload: () => loadBot(true),
+  botinv: (cid) => botInvModal(cid),
+  botskip: async (cid, b) => { const d = BT && BT.drafts.find(x => x.customerId === cid); if (!d || !armed(b)) return; if (await call('bottleskip', { ids: d.recs, why: 'סומן בלי חשבונית' }, 'סומן: בלי חשבונית', b)) loadBot(false) },
+  botunskip: async (id, b) => { if (await call('bottleskip', { ids: [id], undo: true }, 'חזר לחשבונית', b)) loadBot(false) },
+  bladd: () => { readBL(); BL.push({ desc: '', qty: 1, price: 0 }); paintM() },
+  bldel: (i) => { readBL(); BL.splice(+i, 1); if (!BL.length) BL.push({ desc: '', qty: 1, price: 0 }); paintM() },
 }
 async function incSet(id, o, msg, b) { if (await call('incdecide', { id, ...o }, msg, b)) await loadFin(false) }
 function armed(b) { if (b.dataset.armed) return true; b.dataset.armed = '1'; const t = b.textContent; b.textContent = 'בטוח? לחצו שוב'; setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = t } }, 3500); return false }
@@ -1075,6 +1195,12 @@ document.addEventListener('change', e => {
   if (t.id === 'dqsel') { SEL.dq = t.value; draw(); return }
   if (t.id === 'bpsel') { SEL.bp = t.value; draw(); return }
   if (t.id === 'bkall') { SEL.bkall = t.checked; draw(); return }
+  if (t.closest('form[data-form=bottle]')) {
+    const f = t.form
+    if (t.name === 'customerId') { keepBottle(f); SEL.bc = t.value; SEL.bp = ''; redrawBottle(f); return }
+    if (t.name === 'productId') { SEL.bp = t.value; const l = $('#bqlbl'); if (l) l.textContent = 'כמה ' + unitW(S.products[t.value]) + ' בדיוק'; return }
+  }
+  if (t.closest('form[data-form=botinv]')) { if (['bq', 'br'].includes(t.name)) { readBL(); paintM() } else if (t.name === 'bd') readBL(); else if (t.name === 'adv') paintM(); return }
   if (t.closest('form[data-form=order]')) {
     if (t.name === 'lp') { readLines(); const l = OL[+t.dataset.i], p = S.products[t.value]; if (p && !l.price) l.price = p.price || 0; paintM() }
     else if (t.name === 'lq' || t.name === 'lr') { readLines(); paintM() }
@@ -1095,11 +1221,11 @@ const FORMS = {
   deliv: async (fd, f, b) => { const r = buildRuns().runs.find(x => x.key === f.dataset.k), s = r && r.stops.find(x => x.c === f.dataset.c); if (!s) return; const ko = {}; for (const [oid] of s.open) ko[oid] = fd.get('ko_' + oid); const j = await call('deliver', { orderIds: s.open.map(([oid]) => oid), kegsOut: ko, kegsBack: fd.get('back'), date: fd.get('date') }, 'סומן: נמסרה', b); if (j) closeM() },
   keg: async (fd, f, b) => { const j = await call('keg', { customerId: f.dataset.c, back: fd.get('back'), at: fd.get('at'), note: fd.get('note'), runKey: f.dataset.k || '' }, 'האיסוף נרשם', b); if (j) closeM() },
   areas: async (fd, f, b) => { readAreas(); const j = await call('delivery', { areas: AR.filter(a => a.name.trim()), truckKegs: fd.get('truckKegs'), holdDays: fd.get('holdDays'), driver: fd.get('driver') }, 'האזורים נשמרו', b); if (j) { AR = areaList().map(([id, a]) => ({ id, name: a.name, days: (a.days || []).slice(), note: a.note || '' })); if (!AR.length) AR.push({ id: '', name: '', days: [], note: '' }); paintM() } },
-  cust: async (fd, f, b) => { const j = await call('customer', { id: f.dataset.id || undefined, ...Object.fromEntries(['name', 'type', 'contact', 'phone', 'address', 'areaId', 'calNames', 'days', 'terms', 'email', 'notes'].map(k => [k, fd.get(k) || ''])) }, 'הלקוח נשמר', b); if (j) { closeM(); if (M.length && !f.dataset.id) { SEL.newCust = j.id; paintM(); SEL.newCust = ''; const cs = document.querySelector('#mbody [name=customerId]'); if (cs) cs.value = j.id } } },
+  cust: async (fd, f, b) => { const j = await call('customer', { id: f.dataset.id || undefined, ...Object.fromEntries(['name', 'type', 'contact', 'phone', 'address', 'areaId', 'calNames', 'days', 'terms', 'email', 'notes'].map(k => [k, fd.get(k) || ''])), ...(f.querySelector('[name=bill]') ? { bill: fd.get('bill'), ppl: fd.get('ppl') || 0 } : {}) }, 'הלקוח נשמר', b); if (j) { closeM(); if (M.length && !f.dataset.id) { SEL.newCust = j.id; paintM(); SEL.newCust = ''; const cs = document.querySelector('#mbody [name=customerId]'); if (cs) cs.value = j.id } } },
   sup: async (fd, f, b) => { const j = await call('supplier', { id: f.dataset.id || undefined, ...Object.fromEntries(['name', 'kind', 'contact', 'phone', 'terms', 'method', 'email', 'notes'].map(k => [k, fd.get(k)])) }, 'הספק נשמר', b); if (j) closeM() },
   prod: async (fd, f, b) => { const j = await call('product', { id: f.dataset.id || undefined, ...Object.fromEntries(['beer', 'style', 'pack', 'line', 'liters', 'price', 'floor'].map(k => [k, fd.get(k)])), active: fd.get('active') !== '0' }, 'המוצר נשמר', b); if (j) closeM() },
   move: async (fd, f, b) => { const j = await call('stock', { kind: f.dataset.kind, productId: fd.get('productId'), qty: fd.get('qty'), at: fd.get('at'), note: fd.get('note') }, 'המלאי עודכן', b); if (j) closeM() },
-  user: async (fd, f, b) => { const j = await call('user', { id: f.dataset.id || undefined, name: fd.get('name'), phone: fd.get('phone'), password: fd.get('password'), finance: f.querySelector('[name=finance]') ? fd.get('finance') === 'on' : true, active: f.querySelector('[name=active]') ? fd.get('active') === 'on' : true }, 'המשתמש נשמר', b); if (j) closeM() },
+  user: async (fd, f, b) => { const j = await call('user', { id: f.dataset.id || undefined, name: fd.get('name'), phone: fd.get('phone'), password: fd.get('password'), role: fd.get('role') || undefined, finance: f.querySelector('[name=finance]') ? fd.get('finance') === 'on' : true, active: f.querySelector('[name=active]') ? fd.get('active') === 'on' : true }, 'המשתמש נשמר', b); if (j) closeM() },
   lit: async (fd, f, b) => { const j = await call('liters', { id: f.dataset.id, liters: fd.get('liters'), note: fd.get('note') }, 'הכמות נשמרה', b); if (j) { closeM(); await loadFin(false) } },
   rate: async (fd, f, b) => { const j = await call('rate', { rate: fd.get('rate'), from: fd.get('from') }, 'התעריף נשמר', b); if (j) { closeM(); await loadFin(false) } },
   manual: async (fd, f, b) => { const j = await call('manual', { month: fd.get('month'), item: fd.get('item'), amount: fd.get('amount'), note: fd.get('note') }, 'העלות נוספה', b); if (j) await loadFin(false) },
@@ -1114,6 +1240,26 @@ const FORMS = {
   acctitem: async (fd, f, b) => { const j = await call('acctitem', { text: fd.get('text'), amount: fd.get('amount') }, 'נרשם', b); if (j) { closeM(); loadBooks(false, true) } },
   gmail: async (fd, f, b) => { const j = await call('gmail', { user: fd.get('user'), pass: fd.get('pass') }, 'התיבה מחוברת', b); if (j) { f.reset(); BK = null } },
   acctcfg: async (fd, f, b) => { const j = await call('acctcfg', { to: fd.get('to'), morning: fd.get('morning'), autoFrom: fd.get('autoFrom'), autoSend: !!fd.get('autoSend'), autoFwd: !!fd.get('autoFwd') }, 'נשמר', b); if (j) { BK = null; S.acct = { ...S.acct, autoSend: !!fd.get('autoSend'), autoFwd: !!fd.get('autoFwd') } } },
+  bottle: async (fd, f, b) => {
+    const cid = fd.get('customerId'), pid = fd.get('productId'), qty = Math.round(+fd.get('qty'))
+    if (!cid) { toast('בוחרים למי בוקבק'); return }
+    if (!(qty > 0)) { toast('כמה בקבוקים בוקבקו?'); return }
+    const p = S.products[pid], txt = `${nf0.format(qty)} ${unitW(p)} ${p ? p.beer : ''} · ${cid === '_' ? 'מלאי שיטה' : custName(cid)}`
+    keepBottle(f)
+    const j = await call('bottle', { customerId: cid === '_' ? '' : cid, productId: pid, qty, at: fd.get('at'), note: fd.get('note') }, isBrewer() ? 'נשמר ונשלח לבן' : 'הביקבוק נשמר', b)
+    if (!j) return
+    SEL.bdone = txt + (j.orderNo ? ' · הזמנה ' + j.orderNo : ''); SEL.bc = ''; SEL.bp = ''; SEL.bf = null
+    if (f.dataset.m) closeM(); draw()
+    if (ME().finance) loadBot(false)
+  },
+  botinv: async (fd, f, b) => {
+    readBL(); const d = BT && BT.drafts.find(x => x.customerId === f.dataset.id); if (!d) return
+    if (BL.some(l => !String(l.desc).trim() && l.qty)) { toast('לכל שורה צריך תיאור'); return }
+    if (!armed(b)) return
+    const j = await call('bottleinv', { customerId: d.customerId, recs: d.recs, lines: BL, adv: !!fd.get('adv'), date: fd.get('date'), due: fd.get('due'), description: fd.get('description'), send: !!fd.get('send') }, '', b)
+    if (!j) return
+    closeAll(); BT = null; invDoneModal(j, d.name); loadBot(false); F = null; if (ME().finance && S.morning.configured) loadFin(false)
+  },
   password: async (fd, f, b) => { try { b.setAttribute('aria-busy', 'true'); const j = await api('password', { old: fd.get('old'), password: fd.get('password') }); setTok(j.token); f.reset(); toast('הסיסמה הוחלפה') } catch (e) { toast(e.msg || 'לא הוחלפה') } finally { b.removeAttribute('aria-busy') } },
 }
 document.addEventListener('submit', e => {
@@ -1122,7 +1268,7 @@ document.addEventListener('submit', e => {
 })
 // the money page's derived numbers wait for data from Morning; refresh them when F changes
 const _loadFin = loadFin
-function onHash() { const h = location.hash.slice(1); view = TABS.some(([k]) => k === h) ? h : 'home'; draw(); if (S && ME().finance && S.morning.configured && !F && !FBUSY && view !== 'stock' && view !== 'settings') _loadFin(false); if (S && ME().finance && view === 'deposit' && !DEPBUSY) loadDep(false, !!DEP); if (S && ME().finance && S.morning.configured && view === 'books' && !BKBUSY) loadBooks(false, !!BK) }
+function onHash() { const h = location.hash.slice(1); view = TABS.some(([k]) => k === h) ? h : 'home'; draw(); if (S && ME().finance && S.morning.configured && !F && !FBUSY && view !== 'stock' && view !== 'settings') _loadFin(false); if (S && ME().finance && view === 'deposit' && !DEPBUSY) loadDep(false, !!DEP); if (S && ME().finance && S.morning.configured && view === 'books' && !BKBUSY) loadBooks(false, !!BK); if (S && ME().finance && view === 'bottling' && !BTBUSY) loadBot(false) }
 window.addEventListener('hashchange', onHash)
 // Morning changes while the app stays open (a receipt, an approved expense): what is on screen is read again when the
 // app comes back to the front, and every 5 minutes while it is in front, unless Ben is in the middle of typing.
@@ -1132,6 +1278,7 @@ function freshen() {
   const old = x => x && Date.now() - (x.loadedAt || 0) > 4 * 60e3
   if (old(F) && !FBUSY) _loadFin(false)
   if (old(BK) && !BKBUSY && view === 'books') loadBooks(false, true)
+  if (old(BT) && !BTBUSY && view === 'bottling') loadBot(false)
 }
 document.addEventListener('visibilitychange', freshen)
 setInterval(freshen, 5 * 60e3)

@@ -158,3 +158,10 @@ table.t2 tfoot td{font-weight:600}
 .dchip.cal{border:1px dashed #7c3aed;color:var(--ink);background:none;cursor:pointer;font:inherit;font-size:12px}
 /* the accountant report: its tables become labelled rows on phones */
 @media(max-width:600px){table.t2.stack td{padding:3px 0;padding-inline-start:7.5em;text-align:start;white-space:normal;border:0}table.t2.stack td.t,table.t2.stack td.n{direction:rtl}table.t2.stack td::before{width:7em;margin-inline-start:-7.5em}table.t2.stack tr{border-bottom:1px solid var(--line)}}
+/* bottling: the invoice lines Ben checks, stacked so they fit a phone */
+.bline{display:grid;gap:8px;padding:10px 0;border-bottom:1px solid var(--line)}
+.bline:first-child{padding-top:0}
+.bnums{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:10px;align-items:end}
+.bnums input{padding:8px 10px;direction:ltr;text-align:right}
+.btot{font-size:13px;color:var(--mute);text-align:end;min-width:90px}
+.btot b{display:block;font-size:16px;color:var(--ink);font-weight:600;min-height:44px;line-height:44px}
