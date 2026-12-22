@@ -973,21 +973,23 @@ function bottleForm(inModal) {
   const want = new Set(ords.flatMap(o => (o.lines || []).map(l => l.productId)).filter(Boolean))
   const keg = p => (/חבית/.test(p.pack || '') ? 1 : 0)
   const ps = Object.entries(S.products || {}).filter(([, p]) => p.active !== false).sort((a, b) => (want.has(b[0]) - want.has(a[0])) || (keg(a[1]) - keg(b[1])) || String(a[1].beer).localeCompare(String(b[1].beer)))
-  const pcur = SEL.bp && S.products[SEL.bp] ? SEL.bp : ((ps.find(([k]) => want.has(k)) || ps[0] || [''])[0])
+  const pcur = !ps.length || SEL.bp === '_new' ? '_new' : SEL.bp && S.products[SEL.bp] ? SEL.bp : ((ps.find(([k]) => want.has(k)) || ps[0] || [''])[0])
   const opt = ([k, p]) => `<option value="${esc(k)}"${k === pcur ? ' selected' : ''}>${esc(prodName(p))}</option>`
-  const pick = packToday(), F0 = SEL.bf || {}
+  const pick = packToday(), F0 = SEL.bf || {}, hand = `<option value="_new"${pcur === '_new' ? ' selected' : ''}>בירה אחרת, הקלדה ידנית…</option>`
   return `<form class="stack-f" data-form="bottle"${inModal ? ' data-m="1"' : ''}>
    ${pick.length ? `<div><div class="small mute" style="margin-bottom:6px">היום ביומן</div><div class="stack-f" style="gap:6px">${pick.map(e => `<button type="button" class="ev k-pack" data-act="botpick" data-id="${esc(e.cid || '')}" style="font-size:15px;padding:8px 10px">${esc(e.title)}${e.cid ? '' : ' <span class="small mute">(לא זוהה לקוח)</span>'}</button>`).join('')}</div></div>` : ''}
    <label>למי בוקבק<select name="customerId" required><option value="">בחירה…</option><option value="_"${cur === '_' ? ' selected' : ''}>בירות שיטה, למלאי (בלי לקוח)</option>${cs.map(([k, c]) => `<option value="${esc(k)}"${k === cur ? ' selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>
    ${ords.length ? `<p class="small mute" style="margin:-6px 0 0">בהזמנה פתוחה: ${esc(ords.map(o => linesTxt(o)).join(' · '))}</p>` : ''}
-   <label data-nokeep>איזו בירה${ps.length ? `<select name="productId" required>${want.size ? `<optgroup label="בהזמנה של הלקוח">${ps.filter(([k]) => want.has(k)).map(opt).join('')}</optgroup><optgroup label="כל הבירות">${ps.filter(([k]) => !want.has(k)).map(opt).join('')}</optgroup>` : ps.map(opt).join('')}</select>` : '<div class="small" style="margin-top:6px">עוד אין מוצרים. בן מוסיף אותם ב"מוצרים ומלאי".</div>'}</label>
-   <label><span id="bqlbl">כמה ${esc(unitW(S.products[pcur]))} בדיוק</span><input name="qty" type="number" inputmode="numeric" min="1" step="1" required value="${esc(F0.qty || '')}" style="font-size:28px;min-height:64px;text-align:center" placeholder="0"></label>
+   <label data-nokeep>איזו בירה<select name="productId" required>${want.size ? `<optgroup label="בהזמנה של הלקוח">${ps.filter(([k]) => want.has(k)).map(opt).join('')}</optgroup><optgroup label="כל הבירות">${ps.filter(([k]) => !want.has(k)).map(opt).join('')}</optgroup>` : ps.map(opt).join('')}${hand}</select></label>
+   <div id="bqnew"${pcur === '_new' ? '' : ' hidden'}><div class="f2"><label>שם הבירה<input name="beer" maxlength="80" autocomplete="off" value="${esc(F0.beer || '')}" placeholder="למשל בני דובים"></label><label>במה היא${sel('pack', [['', 'בחירה…'], ...PACKS], F0.pack)}</label></div>
+   <p class="small mute" style="margin:8px 0 0">הבירה נוספת לרשימה, ובפעם הבאה בוחרים אותה משם.</p></div>
+   <label><span id="bqlbl">כמה ${esc(unitW(pcur === '_new' ? { pack: F0.pack } : S.products[pcur]))} בדיוק</span><input name="qty" type="number" inputmode="numeric" min="1" step="1" required value="${esc(F0.qty || '')}" style="font-size:28px;min-height:64px;text-align:center" placeholder="0"></label>
    <div class="f2"><label>תאריך הביקבוק<input type="date" name="at" value="${esc(F0.at || S.today)}" max="${S.today}" min="${addDays(S.today, -30)}" required></label><label>אצווה או הערה<input name="note" maxlength="120" value="${esc(F0.note || '')}" placeholder="למשל מספר אצווה"></label></div>
    <button class="btn y big">${isBrewer() ? 'שמירה ושליחה לבן' : 'שמירה'}</button>
    <p class="small mute" style="margin:0">${isBrewer() ? 'בן מקבל הודעה, והחשבונית ללקוח מחכה אצלו לבדיקה.' : 'נכנס למלאי של הבירה. ביקבוק ללקוח מחכה לחשבונית במסך הביקבוק.'}</p></form>`
 }
 // Keep what was typed when the form is drawn again after choosing a customer.
-function keepBottle(f) { SEL.bf = { qty: f.qty.value, at: f.at.value, note: f.note.value } }
+function keepBottle(f) { SEL.bf = { qty: f.qty.value, at: f.at.value, note: f.note.value, beer: f.beer.value, pack: f.pack.value } }
 function redrawBottle(f) { if (f.dataset.m) paintM(); else { draw(); const q = document.querySelector('form[data-form=bottle] [name=qty]'); if (q && !q.value && matchMedia('(min-width:700px)').matches) q.focus({ preventScroll: true }) } }
 const pwForm = () => `<form class="stack-f" data-form="password"><label>הסיסמה הנוכחית<input name="old" type="password" autocomplete="current-password" dir="ltr" required></label><label>סיסמה חדשה, לפחות 6 תווים<input name="password" type="password" autocomplete="new-password" dir="ltr" required minlength="6"></label><div><button class="btn">החלפה</button></div></form>`
 // The brewer's whole app: the form, and what he entered in the last two weeks.
@@ -1218,7 +1220,7 @@ const A = {
   depextradel: async (id, b) => { if (await call('depextradel', { q: b.dataset.q, id }, 'נמחק', b)) loadDep(false, true) },
   // bottling
   botnew: () => { SEL.bc = ''; SEL.bp = ''; SEL.bf = null; openM(() => `<h2>הזנת ביקבוק</h2><div style="margin-top:14px">${bottleForm(true)}</div>`) },
-  botpick: (cid, b) => { const f = b.closest('form'); if (!cid) { toast('הלקוח לא זוהה בכותרת ביומן. בוחרים אותו ברשימה'); return } if (!f) return; keepBottle(f); f.customerId.value = cid; SEL.bc = cid; SEL.bp = ''; redrawBottle(f) },
+  botpick: (cid, b) => { const f = b.closest('form'); if (!cid) { toast('הלקוח לא זוהה בכותרת ביומן. בוחרים אותו ברשימה'); return } if (!f) return; keepBottle(f); f.customerId.value = cid; SEL.bc = cid; if (SEL.bp !== '_new') SEL.bp = ''; redrawBottle(f) },
   botdel: async (id, b) => { if (!armed(b)) return; if (await call('bottledel', { id }, 'הביקבוק נמחק, וגם ירד מהמלאי', b) && ME().finance) loadBot(false) },
   botreload: () => loadBot(true),
   botinv: (cid) => botInvModal(cid),
@@ -1245,8 +1247,14 @@ document.addEventListener('change', e => {
   if (t.id === 'bkall') { SEL.bkall = t.checked; draw(); return }
   if (t.closest('form[data-form=bottle]')) {
     const f = t.form
-    if (t.name === 'customerId') { keepBottle(f); SEL.bc = t.value; SEL.bp = ''; redrawBottle(f); return }
-    if (t.name === 'productId') { SEL.bp = t.value; const l = $('#bqlbl'); if (l) l.textContent = 'כמה ' + unitW(S.products[t.value]) + ' בדיוק'; return }
+    if (t.name === 'customerId') { keepBottle(f); SEL.bc = t.value; if (SEL.bp !== '_new') SEL.bp = ''; redrawBottle(f); return }
+    if (t.name === 'productId' || t.name === 'pack') {
+      const typed = f.productId.value === '_new', l = f.querySelector('#bqlbl'); SEL.bp = f.productId.value
+      f.querySelector('#bqnew').hidden = !typed
+      if (l) l.textContent = 'כמה ' + unitW(typed ? { pack: f.pack.value } : S.products[SEL.bp]) + ' בדיוק'
+      if (typed && t.name === 'productId') f.beer.focus()
+      return
+    }
   }
   if (t.closest('form[data-form=botinv]')) { if (['bq', 'br'].includes(t.name)) { readBL(); paintM() } else if (t.name === 'bd') readBL(); else if (t.name === 'adv') paintM(); return }
   if (t.closest('form[data-form=order]')) {
@@ -1290,12 +1298,15 @@ const FORMS = {
   gmail: async (fd, f, b) => { const j = await call('gmail', { user: fd.get('user'), pass: fd.get('pass') }, 'התיבה מחוברת', b); if (j) { f.reset(); BK = null } },
   acctcfg: async (fd, f, b) => { const j = await call('acctcfg', { to: fd.get('to'), morning: fd.get('morning'), autoFrom: fd.get('autoFrom'), autoSend: !!fd.get('autoSend'), autoFwd: !!fd.get('autoFwd') }, 'נשמר', b); if (j) { BK = null; S.acct = { ...S.acct, autoSend: !!fd.get('autoSend'), autoFwd: !!fd.get('autoFwd') } } },
   bottle: async (fd, f, b) => {
-    const cid = fd.get('customerId'), pid = fd.get('productId'), qty = Math.round(+fd.get('qty'))
+    const cid = fd.get('customerId'), typed = fd.get('productId') === '_new', pid = typed ? '' : fd.get('productId'), qty = Math.round(+fd.get('qty'))
+    const beer = typed ? String(fd.get('beer') || '').trim() : '', pack = typed ? fd.get('pack') : ''
     if (!cid) { toast('בוחרים למי בוקבק'); return }
+    if (typed && !beer) { toast('כותבים את שם הבירה'); f.beer.focus(); return }
+    if (typed && !pack) { toast('בוחרים במה הבירה: חבית, בקבוק או פחית'); return }
     if (!(qty > 0)) { toast('כמה בקבוקים בוקבקו?'); return }
-    const p = S.products[pid], txt = `${nf0.format(qty)} ${unitW(p)} ${p ? p.beer : ''} · ${cid === '_' ? 'מלאי שיטה' : custName(cid)}`
+    const p = typed ? { beer, pack } : S.products[pid], txt = `${nf0.format(qty)} ${unitW(p)} ${p ? p.beer : ''} · ${cid === '_' ? 'מלאי שיטה' : custName(cid)}`
     keepBottle(f)
-    const j = await call('bottle', { customerId: cid === '_' ? '' : cid, productId: pid, qty, at: fd.get('at'), note: fd.get('note') }, isBrewer() ? 'נשמר ונשלח לבן' : 'הביקבוק נשמר', b)
+    const j = await call('bottle', { customerId: cid === '_' ? '' : cid, productId: pid, beer, pack, qty, at: fd.get('at'), note: fd.get('note') }, isBrewer() ? 'נשמר ונשלח לבן' : 'הביקבוק נשמר', b)
     if (!j) return
     SEL.bdone = txt + (j.orderNo ? ' · הזמנה ' + j.orderNo : ''); SEL.bc = ''; SEL.bp = ''; SEL.bf = null
     if (f.dataset.m) closeM(); draw()

@@ -568,6 +568,7 @@ async function calendar(sess, url) {
 
 /* ---------- business data ---------- */
 async function state(sess) {
+  await addBeers()
   if (sess.role === 'brewer') return brewerState(sess)
   const keys = ['users', 'customers', 'suppliers', 'products', 'orders', 'stock', 'settings', 'sys/morning', 'delivery', 'runs', 'kegs', 'sys/calendar', 'deposit', 'sys/gmail', 'acct', 'bottling']
   const [users, customers, suppliers, products, orders, stock, settings, mcfg, delivery, runs, kegs, calc, dep, gm, acct, bottling] = (await Promise.all(keys.map(read))).map(x => x || {})
@@ -698,6 +699,37 @@ async function saveProduct(sess, b) {
   })
   return { id }
 }
+// Liters in one unit, read from the package name ('בקבוק 330 מ״ל', 'חבית 20 ל׳'); 0 when it does not say.
+const packLiters = pack => { const m = /(\d+)\s*(מ״ל|ל׳)/.exec(pack); return m ? (m[2] === 'ל׳' ? +m[1] : +m[1] / 1000) : /ארגז 24/.test(pack) ? 7.92 : 0 }
+const beerKey = v => String(v || '').replace(/\s+/g, ' ').trim().toLowerCase()
+// A beer typed by hand: the product with that name and package, or a new one, without a price until Ben sets it.
+async function typedProduct(name, pack, line) {
+  let id = '', added = false
+  await mutate('products', d => {
+    added = false
+    const hit = Object.entries(d).filter(([, p]) => beerKey(p.beer) === beerKey(name) && beerKey(p.pack) === beerKey(pack)).sort((a, z) => (z[1].active !== false) - (a[1].active !== false))[0]
+    if (hit) { id = hit[0]; if (hit[1].active !== false) return undefined; d[id].active = true; return d }
+    id = 'p' + rid(); added = true
+    d[id] = { beer: name, style: '', pack, liters: packLiters(pack), price: 0, floor: 0, line, active: true }
+    return d
+  })
+  return { id, added }
+}
+// Beers added to the list from here, once each, so one that Ben renames or turns off does not come back.
+// בני דובים (Ben, 22.12.2026): brewed for a customer, and in kegs like all of that customer's beer so far.
+const BEER_ADDS = [{ beer: 'בני דובים', style: '', pack: 'חבית 20 ל׳', liters: 20, price: 0, floor: 0, line: 'פרייבט לייבל', active: true }]
+async function addBeers() {
+  try {
+    const n = ((await read('sys/beers')) || {}).n || 0; if (n >= BEER_ADDS.length) return
+    await mutate('products', d => {
+      const add = BEER_ADDS.slice(n).filter(b => !Object.values(d).some(p => beerKey(p.beer) === beerKey(b.beer)))
+      if (!add.length) return undefined
+      for (const b of add) d['p' + rid()] = { ...b }
+      return d
+    })
+    await mutate('sys/beers', () => ({ n: BEER_ADDS.length }))
+  } catch (e) { console.error('add beers', e) }
+}
 function stockMovesFor(order, id) {
   if (order.status !== 'delivered') return []
   return (order.lines || []).filter(l => l.productId && l.qty > 0).map(l => ({ id: 'o' + id + '.' + l.productId, at: order.deliveredAt || todayIL(), productId: l.productId, qty: -l.qty, kind: 'delivery', orderId: id }))
@@ -773,11 +805,16 @@ async function saveBottle(sess, b) {
   const today = todayIL(), at = dOK(b.at) ? b.at : today
   if (at > today) bad('אי אפשר להזין ביקבוק בתאריך עתידי')
   if (at < dAdd(today, -30)) bad('אפשר להזין ביקבוק עד 30 יום אחורה')
-  const cid = clean(b.customerId, 20), pid = clean(b.productId, 20), qty = Math.round(num(b.qty, 0, 1e6))
+  const cid = clean(b.customerId, 20), typed = clean(b.beer, 80).replace(/\s+/g, ' '), pack = clean(b.pack, 40), qty = Math.round(num(b.qty, 0, 1e6))
   if (!(qty > 0)) bad('כמה בקבוקים בוקבקו?')
-  const [customers, products, orders] = (await Promise.all(['customers', 'products', 'orders'].map(read))).map(x => x || {})
-  const c = cid ? customers[cid] : null, p = products[pid]
+  const customers = (await read('customers')) || {}, c = cid ? customers[cid] : null
   if (cid && !c) bad('הלקוח לא נמצא', 404)
+  let pid = clean(b.productId, 20), added = false
+  if (!pid && typed) {
+    if (!pack) bad('צריך לבחור במה הבירה: חבית, בקבוק או פחית')
+    ;({ id: pid, added } = await typedProduct(typed, pack, cid ? 'פרייבט לייבל' : 'שיטה'))
+  }
+  const [products, orders] = (await Promise.all(['products', 'orders'].map(read))).map(x => x || {}), p = products[pid]
   if (!p) bad('צריך לבחור איזו בירה בוקבקה')
   // the customer's open order with this beer (the earliest delivery date), for its price and its invoice number later
   const o = cid ? Object.entries(orders).filter(([, x]) => x.customerId === cid && OPEN_ST.includes(x.status) && (x.lines || []).some(l => l.productId === pid)).sort((a, z) => String(a[1].due || '9999').localeCompare(String(z[1].due || '9999')))[0] : null
@@ -787,7 +824,7 @@ async function saveBottle(sess, b) {
   await mutate('stock', d => { (d.moves = d.moves || []).push({ id: 'm' + id, at, productId: pid, qty, kind: 'packaging', note: ('ביקבוק' + (c ? ' · ' + c.name : '') + (note ? ' · ' + note : '')).slice(0, 120), by: sess.name, bottleId: id }); return d })
   try {
     usePubStore(pubStore())
-    await notify({ title: 'ביקבוק · ' + (c ? c.name : 'מלאי שיטה'), body: `${sess.name} הזין/ה ${nfIL.format(qty)} ${unitWord(p)} ${p.beer}${p.pack ? ' (' + p.pack + ')' : ''}${c ? '. החשבונית מוכנה לבדיקה ולהפקה' : ', למלאי'}`, tag: 'bottle-' + id, url: '/manage/#bottling' })
+    await notify({ title: 'ביקבוק · ' + (c ? c.name : 'מלאי שיטה'), body: `${sess.name} הזין/ה ${nfIL.format(qty)} ${unitWord(p)} ${p.beer}${p.pack ? ' (' + p.pack + ')' : ''}${c ? '. החשבונית מוכנה לבדיקה ולהפקה' : ', למלאי'}${added ? '. בירה חדשה ברשימה, עוד בלי מחיר' : ''}`, tag: 'bottle-' + id, url: '/manage/#bottling' })
   } catch (e) { console.error('notify bottling', e) }
   return { id, orderNo: o ? o[1].no : null }
 }
