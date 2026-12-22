@@ -1088,9 +1088,33 @@ function orderModal(id) {
     <datalist id="invs">${invs.map(d => `<option value="${esc(d.number)}">${esc(d.typeName + ' · ' + dHe(d.date) + ' · ' + nf0.format(d.exVat) + ' ₪')}</option>`).join('')}</datalist>
     ${o && o.invoiceNo ? `<p class="small" style="margin:0">חשבונית: ${invStatus(o.invoiceNo)}</p>` : ''}
     <label>הערות<textarea name="notes" maxlength="1000">${esc(o ? o.notes : '')}</textarea></label>
-    <div class="hd"><button class="btn y">שמירה</button>${o && o.due && OPEN.includes(o.status) ? `<button type="button" class="btn" data-act="confirm" data-id="${esc(id)}">אישור ללקוח</button>` : ''}${o ? `<span class="sp"></span><button type="button" class="btn danger" data-act="orderdel" data-id="${esc(id)}">מחיקה</button>` : ''}</div>
-    <p class="small mute" style="margin:0">"שוריינה" ו"מוכנה" שומרות את הכמות מהמלאי. "נמסרה" מורידה אותה מהמלאי. את החשבונית מפיקים במורנינג ורושמים כאן את המספר שלה.</p></form>`
+    <div class="hd"><button class="btn y">שמירה</button>${o && o.due && OPEN.includes(o.status) ? `<button type="button" class="btn" data-act="confirm" data-id="${esc(id)}">אישור ללקוח</button>` : ''}${o && !o.invoiceNo && ME().finance && S.morning.configured ? `<button type="button" class="btn" data-act="orderdoc" data-id="${esc(id)}">חשבונית במורנינג</button>` : ''}${o ? `<span class="sp"></span><button type="button" class="btn danger" data-act="orderdel" data-id="${esc(id)}">מחיקה</button>` : ''}</div>
+    <p class="small mute" style="margin:0">"שוריינה" ו"מוכנה" שומרות את הכמות מהמלאי. "נמסרה" מורידה אותה מהמלאי. "חשבונית במורנינג" מפיקה אותה מהשורות של ההזמנה, והמספר שלה נרשם כאן לבד.</p></form>`
   })
+}
+// The order as a document in Morning: Morning's own preview first, then issue. The number comes back into the order.
+function orderDocModal(id) {
+  const o = S.orders[id]; if (!o) return
+  const c = S.customers[o.customerId] || {}, vr = +(S.settings.vatRate || 18) / 100, tot = orderTotal(o)
+  openM(() => `<h2>הזמנה ${o.no} למורנינג</h2><p class="mute" style="margin-top:0">${esc(c.name || '')}${c.morningId ? '' : ' · <span class="neg">הלקוח לא מחובר ללקוח במורנינג, ויתווסף שם כלקוח חדש</span>'}</p>
+   <div class="card sand" style="padding:12px;margin-bottom:12px">${(o.lines || []).filter(l => l.qty > 0).map(l => `<div>${esc(S.products[l.productId] ? prodName(S.products[l.productId]) : l.desc)} · ${nf0.format(l.qty)} × ${money(l.price)}</div>`).join('')}
+    <div style="margin-top:6px"><b>${money(tot)} בלי מע״מ · ${money(tot * (1 + vr))} כולל</b></div></div>
+   <form class="stack-f" data-form="orderdoc" data-id="${esc(id)}"><div class="f2"><label>סוג המסמך${sel('type', [['305', 'חשבונית מס'], ['300', 'חשבון עסקה']], '305')}</label><label>תאריך המסמך<input type="date" name="date" value="${S.today}" max="${S.today}" required></label></div>
+    <label class="chk small"><input type="checkbox" name="send"${c.email ? '' : ' disabled'}> לשלוח ללקוח במייל${c.email ? ' (' + esc(c.email) + ')' : ' (אין לו מייל באפליקציה)'}</label>
+    <div class="hd"><button type="button" class="btn" data-act="orderdocprev" data-id="${esc(id)}">תצוגה מקדימה</button><button class="btn y">הפקה במורנינג</button></div>
+    <p class="small mute" style="margin:0">התצוגה המקדימה לא מפיקה כלום. אחרי ההפקה אי אפשר למחוק את המסמך במורנינג, רק לבטל אותו במסמך נגדי, אז כדאי לעבור עליו קודם.</p></form>`)
+}
+async function orderDocPreview(id, b) {
+  const f = document.querySelector('#mbody form[data-form=orderdoc]'); if (!f) return
+  const w = window.open('', '_blank')
+  b.setAttribute('aria-busy', 'true')
+  try {
+    const j = await api('orderdoc', { id, preview: true, type: f.type.value, date: f.date.value, send: f.send.checked })
+    const bin = atob(j.file), u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i)
+    const url = URL.createObjectURL(new Blob([u8], { type: 'application/pdf' }))
+    if (w) w.location = url; else location.assign(url)
+  } catch (e) { if (w) w.close(); if (!e.quiet) toast(e.msg || 'התצוגה המקדימה לא נטענה') }
+  finally { if (b.isConnected) b.removeAttribute('aria-busy') }
 }
 function readLines() { const b = $('#mbody'); b.querySelectorAll('[name=lp]').forEach(el => { OL[+el.dataset.i].productId = el.value }); b.querySelectorAll('[name=ld]').forEach(el => { OL[+el.dataset.i].desc = el.value }); b.querySelectorAll('[name=lq]').forEach(el => { OL[+el.dataset.i].qty = +el.value || 0 }); b.querySelectorAll('[name=lr]').forEach(el => { OL[+el.dataset.i].price = +el.value || 0 }) }
 
@@ -1158,7 +1182,7 @@ function rateModal() {
 /* ---------- events ---------- */
 const A = {
   close: () => closeM(), reload: () => load(), logout: () => logout(),
-  order: (id) => orderModal(id), ordfor: (id) => { closeAll(); SEL.newCust = id; orderModal(null); SEL.newCust = ''; const cs = document.querySelector('#mbody [name=customerId]'); if (cs) cs.value = id },
+  order: (id) => orderModal(id), orderdoc: (id) => orderDocModal(id), orderdocprev: (id, b) => orderDocPreview(id, b), ordfor: (id) => { closeAll(); SEL.newCust = id; orderModal(null); SEL.newCust = ''; const cs = document.querySelector('#mbody [name=customerId]'); if (cs) cs.value = id },
   cust: (id) => custModal(id), sup: (id) => supModal(id), prod: (id) => prodModal(id), move: (k) => moveModal(k), user: (id) => userModal(id),
   of: (k) => { SEL.of = k; draw() }, msel: (m) => { SEL.m = m; SEL.mp = 'm:' + m; draw() },
   finreload: () => loadFin(true), lit: (id) => litModal(id), rate: () => rateModal(),
@@ -1292,6 +1316,7 @@ const FORMS = {
   depextra: async (fd, f, b) => { const j = await call('depextra', { q: f.dataset.q, mat: fd.get('mat'), big: fd.get('big') === '1', n: fd.get('n'), note: fd.get('note') }, 'נוסף', b); if (j) loadDep(false, true) },
   depcfg: async (fd, f, b) => { const j = await call('depcfg', { ...Object.fromEntries(['start', 'price', 'fee', 'feeUnder', 'dueDay', 'annualDue', 'deposit', 'crate', 'email'].map(k => [k, fd.get(k)])), co: Object.fromEntries(['name', 'hp', 'addr', 'contact', 'mail', 'phone', 'signer'].map(k => [k, fd.get('co_' + k)])) }, 'ההגדרות נשמרו', b); if (j) loadDep(false, true) },
   mailskip: async (fd, f, b) => { const j = await call('mailskip', { id: f.dataset.id, why: fd.get('why'), note: fd.get('note') }, 'סומן', b); if (j) { closeM(); loadBooks(false, true) } },
+  orderdoc: async (fd, f, b) => { if (!armed(b)) return; const j = await call('orderdoc', { id: f.dataset.id, type: fd.get('type'), date: fd.get('date'), send: !!fd.get('send') }, '', b); if (j) { closeAll(); toast(j.name + ' ' + j.number + ' הופקה במורנינג ונרשמה בהזמנה'); loadFin(false) } },
   receipt: async (fd, f, b) => { const j = await call('receipt', { id: f.dataset.id, date: fd.get('date'), description: fd.get('description'), send: !!fd.get('send') }, '', b); if (j) { closeM(); toast('קבלה ' + (j.number || '') + ' הופקה במורנינג'); loadBooks(false, true) } },
   bankskip: async (fd, f, b) => { const j = await call('bankskip', { id: f.dataset.id, why: fd.get('why'), note: fd.get('note') }, 'סומן', b); if (j) { closeM(); loadBooks(false, true) } },
   acctitem: async (fd, f, b) => { const j = await call('acctitem', { text: fd.get('text'), amount: fd.get('amount') }, 'נרשם', b); if (j) { closeM(); loadBooks(false, true) } },

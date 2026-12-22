@@ -756,6 +756,50 @@ async function saveOrder(sess, b) {
   await mutate('stock', d => { const moves = (d.moves || []).filter(m => m.orderId !== id); d.moves = moves.concat(stockMovesFor(saved, id)); return d })
   return { id, no: saved.no }
 }
+// An order becomes a document in Morning: a tax invoice (305) or a deal invoice (300), with the order's lines.
+// Morning's public API has no drafts for income documents, so the app first shows Morning's own preview (nothing
+// is issued), and issues only when asked. The document's number goes back into the order.
+const ORDER_DOC = { 305: 'חשבונית מס', 300: 'חשבון עסקה' }
+export function orderDocBody(order, { customer, products, type, date, send = false, emails = [] }) {
+  const income = (order.lines || []).filter(l => l.qty > 0).map(l => {
+    const p = l.productId && products[l.productId]
+    return { description: p ? p.beer + (p.pack ? ' · ' + p.pack : '') : (l.desc || 'שורה'), quantity: l.qty, price: l.price, currency: 'ILS', currencyRate: 1, vatType: 0 }
+  })
+  return {
+    type, lang: 'he', currency: 'ILS', vatType: 0, date, rounding: false, signed: true,
+    description: 'הזמנה ' + order.no + (order.due ? ', אספקה ' + order.due.split('-').reverse().join('.') : ''),
+    remarks: '',
+    client: { ...(customer.morningId ? { id: customer.morningId } : { add: true }), name: customer.name, ...(customer.taxId ? { taxId: customer.taxId } : {}), ...(customer.phone ? { phone: customer.phone } : {}), emails: send ? emails : [] },
+    income,
+  }
+}
+async function orderDoc(sess, b) {
+  finGuard(sess)
+  const id = clean(b.id, 20), type = Number(b.type)
+  if (!ORDER_DOC[type]) bad('סוג מסמך לא מוכר')
+  const date = dOK(b.date) ? b.date : todayIL()
+  if (date > todayIL()) bad('אי אפשר להפיק מסמך בתאריך עתידי')
+  const [orders, customers, products] = await Promise.all(['orders', 'customers', 'products'].map(k => read(k).then(x => x || {})))
+  const o = orders[id]; if (!o) bad('ההזמנה לא נמצאה', 404)
+  if (o.invoiceNo) bad('להזמנה הזאת כבר רשום מסמך במורנינג (' + o.invoiceNo + ')', 409)
+  const c = customers[o.customerId]; if (!c) bad('הלקוח של ההזמנה לא נמצא')
+  if (!(o.lines || []).some(l => l.qty > 0 && l.price > 0)) bad('בהזמנה אין שורה עם מחיר')
+  const emails = emailOk(c.email) ? [c.email] : []
+  if (b.send && !emails.length) bad('ללקוח אין כתובת מייל באפליקציה. מבטלים את השליחה, או מוסיפים לו מייל')
+  const body = orderDocBody(o, { customer: c, products, type, date, send: !!b.send, emails })
+  if (b.preview) { const j = await morning('/documents/preview', body); return { file: String(j.file || '') } }
+  // taken first, so two clicks cannot issue two documents
+  let mine = false
+  await mutate('orders', d => { const x = d[id]; if (!x || x.invoiceNo || (x.docPending && Date.now() - x.docPending < 120e3)) return undefined; x.docPending = Date.now(); mine = true; return d })
+  if (!mine) bad('המסמך להזמנה הזאת כבר בהפקה, או שכבר הופק', 409)
+  let j
+  try { j = await morning('/documents', body) }
+  catch (e) { await mutate('orders', d => { if (!d[id] || !d[id].docPending) return undefined; delete d[id].docPending; return d }); throw e }
+  const number = String(j.number ?? '')
+  await mutate('orders', d => { const x = d[id]; if (!x) return undefined; delete x.docPending; x.invoiceNo = number; x.docId = String(j.id || ''); x.docType = type; x.docBy = sess.name; x.docAt = Date.now(); return d })
+  await store().delete('cache/morning').catch(() => {})
+  return { number, name: ORDER_DOC[type], pdf: (j.url && (j.url.he || j.url.origin)) || '' }
+}
 async function delOrder(sess, b) {
   const id = clean(b.id, 20)
   await mutate('orders', d => { if (!d[id]) return undefined; delete d[id]; return d })
@@ -1462,7 +1506,7 @@ export async function check({ now = Date.now(), push = notify } = {}) {
 const ROUTES = {
   sync: { owner: false, fn: syncMorning },
   customer: { fn: saveCustomer }, supplier: { fn: saveSupplier }, product: { fn: saveProduct },
-  order: { fn: saveOrder }, orderdel: { fn: delOrder },
+  order: { fn: saveOrder }, orderdel: { fn: delOrder }, orderdoc: { fn: orderDoc },
   delivery: { fn: saveDelivery }, custarea: { fn: custArea }, run: { fn: saveRun }, deliver: { fn: deliver }, keg: { fn: kegMove }, kegdel: { fn: delKegMove },
   stock: { fn: stockMove }, stockdel: { fn: delMove },
   bottle: { fn: saveBottle }, bottledel: { fn: delBottle }, bottleskip: { fn: skipBottle }, bottleinv: { fn: issueBottle },
