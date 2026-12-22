@@ -165,3 +165,18 @@ table.t2 tfoot td{font-weight:600}
 .bnums input{padding:8px 10px;direction:ltr;text-align:right}
 .btot{font-size:13px;color:var(--mute);text-align:end;min-width:90px}
 .btot b{display:block;font-size:16px;color:var(--ink);font-weight:600;min-height:44px;line-height:44px}
+/* The lines of an order on a phone: the beer takes the whole width, the numbers sit under it. */
+@media(max-width:600px){
+.lines thead{display:none}
+.lines,.lines tbody,.lines tfoot{display:block}
+.lines tr{display:grid;grid-template-columns:80px 1fr auto 28px;gap:0 8px;align-items:end;padding:8px 0;border-bottom:1px solid var(--line)}
+.lines.t2.t2 td{border:0;padding:4px 0}
+.lines tfoot tr{display:flex;justify-content:flex-end;gap:12px}
+.lines tfoot td:first-child{margin-inline-end:auto}
+.lines tfoot td:empty{display:none}
+.lines tbody td:first-child{grid-column:1/-1}
+.lines tbody td:nth-child(2)::before,.lines tbody td:nth-child(3)::before{display:block;font-size:13px;color:var(--mute);text-align:start}
+.lines tbody td:nth-child(2)::before{content:"כמות"}
+.lines tbody td:nth-child(3)::before{content:"מחיר ליחידה"}
+.lines tbody td:nth-child(3) input{width:100%!important}
+}
