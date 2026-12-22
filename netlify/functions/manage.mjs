@@ -702,15 +702,16 @@ async function saveProduct(sess, b) {
 // Liters in one unit, read from the package name ('בקבוק 330 מ״ל', 'חבית 20 ל׳'); 0 when it does not say.
 const packLiters = pack => { const m = /(\d+)\s*(מ״ל|ל׳)/.exec(pack); return m ? (m[2] === 'ל׳' ? +m[1] : +m[1] / 1000) : /ארגז 24/.test(pack) ? 7.92 : 0 }
 const beerKey = v => String(v || '').replace(/\s+/g, ' ').trim().toLowerCase()
-// A beer typed by hand: the product with that name and package, or a new one, without a price until Ben sets it.
-async function typedProduct(name, pack, line) {
+// A beer typed by hand: the product with that name and package, or a new one,
+// with the price of the order line it was typed in, or none (from the bottling screen) until Ben sets it.
+async function typedProduct(name, pack, line, price = 0) {
   let id = '', added = false
   await mutate('products', d => {
     added = false
     const hit = Object.entries(d).filter(([, p]) => beerKey(p.beer) === beerKey(name) && beerKey(p.pack) === beerKey(pack)).sort((a, z) => (z[1].active !== false) - (a[1].active !== false))[0]
     if (hit) { id = hit[0]; if (hit[1].active !== false) return undefined; d[id].active = true; return d }
     id = 'p' + rid(); added = true
-    d[id] = { beer: name, style: '', pack, liters: packLiters(pack), price: 0, floor: 0, line, active: true }
+    d[id] = { beer: name, style: '', pack, liters: packLiters(pack), price, floor: 0, line, active: true }
     return d
   })
   return { id, added }
@@ -737,8 +738,15 @@ function stockMovesFor(order, id) {
 async function saveOrder(sess, b) {
   const id = clean(b.id, 20) || 'o' + rid()
   const customerId = clean(b.customerId, 20); if (!customerId) bad('צריך לבחור לקוח')
-  const lines = (Array.isArray(b.lines) ? b.lines : []).map(l => ({ productId: clean(l.productId, 20), desc: clean(l.desc, 120), qty: num(l.qty, 0, 1e5), price: num(l.price, 0, 1e6) })).filter(l => (l.productId || l.desc) && l.qty > 0).slice(0, 40)
-  if (!lines.length) bad('צריך לפחות שורה אחת עם כמות')
+  const rows = (Array.isArray(b.lines) ? b.lines : []).map(l => {
+    const typed = l.productId === '_new' // a beer that is not on the list, typed in this line
+    return { productId: typed ? '' : clean(l.productId, 20), desc: typed ? '' : clean(l.desc, 120), qty: num(l.qty, 0, 1e5), price: num(l.price, 0, 1e6), ...(typed ? { beer: clean(l.beer, 80).replace(/\s+/g, ' '), pack: clean(l.pack, 40) } : {}) }
+  }).filter(l => (l.productId || l.desc || l.beer) && l.qty > 0).slice(0, 40)
+  if (!rows.length) bad('צריך לפחות שורה אחת עם כמות')
+  if (rows.some(l => l.beer && !l.pack)) bad('צריך לבחור במה הבירה: חבית, בקבוק או פחית')
+  const pl = rows.some(l => l.beer) && (((await read('customers')) || {})[customerId] || {}).type === 'פרייבט לייבל' ? 'פרייבט לייבל' : 'שיטה'
+  const lines = []
+  for (const { beer, pack, ...l } of rows) lines.push(beer ? { ...l, productId: (await typedProduct(beer, pack, pl, l.price)).id } : l)
   const status = ORDER_ST.includes(b.status) ? b.status : 'received'
   let saved
   await mutate('orders', d => {
