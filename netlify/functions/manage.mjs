@@ -566,6 +566,31 @@ async function calendar(sess, url) {
   return { configured: true, at: c.at, name: c.name, events: c.events }
 }
 
+/* ---------- visits to the shop site (sheeta-beer.co.il), read from its own stats API ---------- */
+// Whoever holds the stats link can see the numbers, so its key stays on the server, like the calendar address.
+const SITE_STATS = 'https://sheeta-beer.co.il/api/stats'
+async function fetchSite(key, days) {
+  let r
+  try { r = await _fetch(`${SITE_STATS}?days=${days}`, { headers: { 'x-stats-key': key }, signal: AbortSignal.timeout(20000) }) } catch (e) { bad('האתר לא עונה כרגע. נסו שוב בעוד רגע', 502) }
+  if (r.status === 401) bad('האתר לא מקבל את הקישור הזה. מעתיקים אותו שוב, כולל כל מה שאחרי הסימן #')
+  const j = await r.json().catch(() => null)
+  if (!r.ok || !j || !Array.isArray(j.days)) bad('נתוני האתר לא נטענו (שגיאה ' + r.status + ')', 502)
+  return j
+}
+async function saveSite(sess, b) {
+  if (b.clear) { await store().delete('sys/site'); return { ok: true } }
+  const key = (/(?:^|#)([a-f0-9]{32})$/.exec(clean(b.url, 300)) || [])[1]
+  if (!key) bad('צריך את הקישור המלא לדשבורד, כולל כל מה שאחרי הסימן #')
+  await fetchSite(key, 1)
+  await store().setJSON('sys/site', { key, at: Date.now() })
+}
+async function siteStats(sess, url) {
+  if (!sess.finance) bad('אין לך הרשאה לנתוני האתר', 403)
+  const cfg = await read('sys/site'); if (!cfg || !cfg.key) return { configured: false }
+  const n = +url.searchParams.get('days')
+  return { configured: true, ...await fetchSite(cfg.key, [1, 7, 30, 90].includes(n) ? n : 7) }
+}
+
 /* ---------- business data ---------- */
 async function state(sess) {
   await addBeers()
@@ -1477,7 +1502,7 @@ const ROUTES = {
   manual: { fn: finOnly(addManual) }, manualdel: { fn: finOnly(delFrom('fin/manual')) },
   liters: { fn: finOnly(setLiters) }, rate: { fn: finOnly(setRate) }, loan: { fn: finOnly(setLoan) },
   settings: { owner: true, fn: saveSettings },
-  calendar: { owner: true, fn: saveCalendar },
+  calendar: { owner: true, fn: saveCalendar }, site: { owner: true, fn: saveSite },
   depsent: { fn: depSent }, depextra: { fn: depExtra }, depextradel: { fn: depExtraDel }, depskip: { fn: depSkip }, depcfg: { owner: true, fn: depCfg },
   acctsend: { fn: acctSend }, acctmark: { fn: acctMark }, mailfwd: { fn: mailFwd }, mailskip: { fn: mailSkip }, acctitem: { fn: acctItem }, bankskip: { fn: bankSkip }, incdecide: { fn: incDecide }, receipt: { fn: issueReceipt },
   acctcfg: { owner: true, fn: acctCfg }, gmail: { owner: true, fn: saveGmail },
@@ -1501,6 +1526,7 @@ export default async (req, context) => {
     if (req.method === 'GET' && path === 'bottling') return json(await bottlingData(sess))
     if (req.method === 'GET' && path === 'finance') return json(await finance(sess, url))
     if (req.method === 'GET' && path === 'calendar') return json(await calendar(sess, url))
+    if (req.method === 'GET' && path === 'site') return json(await siteStats(sess, url))
     if (req.method === 'GET' && path === 'deposit') return json(await deposit(sess, url))
     if (req.method === 'GET' && path === 'books') return json(await books(sess, url))
     if (req.method === 'GET' && path === 'depositfile') return await depositFile(sess, url)
