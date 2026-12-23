@@ -42,7 +42,7 @@ async function call(path, body, okMsg, btn) {
   finally { if (btn && btn.isConnected) btn.removeAttribute('aria-busy') }
 }
 function setTok(t) { TOK = t || ''; try { if (TOK) localStorage.setItem('sheeta.manage.tok', TOK); else localStorage.removeItem('sheeta.manage.tok') } catch (e) {} }
-function logout() { setTok(''); S = null; F = null; CAL = null; DEP = null; BK = null; BT = null; SEL = {}; closeAll(); boot() }
+function logout() { setTok(''); S = null; F = null; CAL = null; DEP = null; WEB = null; BK = null; BT = null; SEL = {}; closeAll(); boot() }
 async function boot() {
   if (!TOK) { try { const st = await api('status'); NEED = st.setup ? 'login' : 'setup' } catch (e) { NEED = 'login' } draw(); return }
   NEED = null; await load()
@@ -53,6 +53,7 @@ async function load() {
   if (ME().finance && S.morning.configured && !F && !FBUSY && ['home', 'money', 'customers', 'suppliers', 'orders'].includes(view)) loadFin(false)
   if (S.calendar && S.calendar.configured && !CAL && !CALBUSY && !CALERR) loadCal(false)
   if (view === 'deposit' && ME().finance && !DEPBUSY) loadDep(false, true)
+  if (view === 'site' && ME().finance) loadSite()
   if (view === 'bottling' && ME().finance && !BTBUSY) loadBot(false)
   if (ME().finance && S.morning.configured && !BKBUSY && (view === 'books' || (view === 'home' && !BK && !BKERR))) loadBooks(false, view !== 'books' || !!BK)
 }
@@ -705,18 +706,76 @@ function itemModal() {
   openM(() => `<h2>רישום משהו שחסר</h2><p class="mute">למשל חשבונית שספק עוד לא שלח. היא תופיע ב"מה פתוח" עד שמסמנים "טופל".</p><form class="stack-f" data-form="acctitem"><label>מה חסר<input name="text" maxlength="200" required placeholder="למשל: זוהר דליה, חשבונית IN264007604 מ־23.11"></label><label>סכום (לא חובה)<input name="amount" type="number" min="0" step="0.01"></label><div><button class="btn y">רישום</button></div></form>`)
 }
 
+/* ---------- visits to the shop site: the same numbers as its private stats page ---------- */
+let WEB = null, WEBERR = '', WEBDAYS = 7, WEBSEQ = 0
+async function loadSite() {
+  const my = ++WEBSEQ; WEBERR = ''; draw()
+  let j = null, err = ''
+  try { j = await api('site?days=' + WEBDAYS) } catch (e) { if (e.quiet) return; err = e.msg || 'נתוני האתר לא נטענו' }
+  if (my !== WEBSEQ) return // a newer range was picked meanwhile
+  if (j) WEB = { ...j, range: WEBDAYS }
+  WEBERR = err; if (view === 'site') draw()
+}
+const WEBITEMS = [['pack9', 'מארז 9'], ['pack18', 'מארז 18'], ['pack36', 'מארז 36'], ['shirt', 'חולצת שיטה'], ['glass-half', 'כוס חצי'], ['glass-third', 'כוס שליש'], ['gift', 'כרטיס מתנה']]
+const WEBBEERS = [['smash', 'סמאש פילזנר'], ['weiss', 'וייסביר'], ['ipa', 'אמריקן IPA'], ['stout', 'דריי סטאוט']]
+const WEBPAGES = { index: 'דף הבית', beers: 'הבירות', garden: 'ביר גארדן', tours: 'סיורים וסדנאות', shop: 'חנות', business: 'שיטה לעסקים', checkout: 'דף התשלום', thanks: 'תודה על ההזמנה', terms: 'תקנון' }
+const WEBSRC = [[/^direct$|meshulam|grow\./, 'כניסה ישירה או לא ידוע'], [/^(ig|instagram)(\.com)?$/, 'אינסטגרם'], [/^(fb|facebook)(\.com)?$/, 'פייסבוק'], [/^google(\.[a-z.]+)?$|googlequicksearch/, 'גוגל'], [/whatsapp|^wa$/, 'וואטסאפ'], [/^tiktok(\.com)?$/, 'טיקטוק']]
+const webSrc = s => (WEBSRC.find(([r]) => r.test(s)) || [0, s])[1]
+// adds up the days: numbers by name, and the inner counts (sources, pages, products) key by key
+function webSum(list) {
+  const t = {}
+  for (const d of list) for (const [k, v] of Object.entries(d)) {
+    if (typeof v === 'number') t[k] = (t[k] || 0) + v
+    else if (v && typeof v === 'object') { t[k] = t[k] || {}; for (const [a, n] of Object.entries(v)) t[k][a] = (t[k][a] || 0) + n }
+  }
+  return t
+}
+function webTop(o, name, max) {
+  const m = {}; for (const [k, n] of Object.entries(o || {})) m[name(k)] = (m[name(k)] || 0) + n
+  const a = Object.entries(m).sort((x, y) => y[1] - x[1])
+  return a.length > max ? [...a.slice(0, max - 1), ['אחר', sum(a.slice(max - 1), x => x[1])]] : a
+}
+function vSite() {
+  const own = ME().role === 'owner', W = WEB
+  const head = `<div class="hd"><h1>אתר</h1><span class="sp"></span>${W && W.configured ? [[1, 'היום'], [7, '7 ימים'], [30, '30 ימים'], [90, '90 ימים']].map(([n, l]) => `<button class="btn sm${WEBDAYS === n ? ' on' : ''}" aria-pressed="${WEBDAYS === n}" data-act="webr" data-id="${n}">${l}</button>`).join('') : ''}</div>`
+  const err = WEBERR ? `<div class="note"><span>${esc(WEBERR)}</span><span class="sp"></span><button class="btn sm" data-act="webload">שוב</button></div>` : ''
+  if (!W) return head + (err || '<div class="note">טוען את נתוני האתר…</div>')
+  if (!W.configured) return head + err + (own ? `<form class="card stack-f" data-form="site" style="max-width:720px"><h2>חיבור לנתוני האתר</h2><p style="margin:0">מדביקים פעם אחת את הקישור לדשבורד של sheeta-beer.co.il, ומאז הנתונים מופיעים כאן.</p><label>הקישור לדשבורד<input name="url" type="url" dir="ltr" autocomplete="off" placeholder="https://sheeta-beer.co.il/stats.html#…" required></label><div><button class="btn y">חיבור ובדיקה</button></div><p class="small mute" style="margin:0">הקישור נשמר בשרת של האפליקציה ולא מוצג שוב. רואים את הנתונים רק מי שרואים כספים.</p></form>` : '<div class="card"><p style="margin:0">נתוני האתר עוד לא מחוברים. בן צריך לחבר אותם מהמסך הזה.</p></div>')
+  const t = webSum(W.days), V = t.visits || 0, O = W.orders && Object.values(W.orders), on = O ? sum(O, o => o.n) : 0, os = O ? sum(O, o => o.sum) : 0
+  const p1 = (a, b) => b ? `<span class="t">${nf1.format(a / b * 100)}%</span>` : '0%'
+  const bars = (rows, empty) => rows.length ? `<div class="bars">${rows.map(([l, n]) => `<div class="bar2"><span style="overflow-wrap:anywhere">${esc(l)}</span><span><i style="width:${n / Math.max(...rows.map(r => r[1]), 1) * 100}%"></i></span><span>${int(n || 0)} <span class="small mute">${p1(n || 0, V)}</span></span></div>`).join('')}</div>` : `<p class="mute" style="margin:0">${empty || 'עוד אין נתונים בטווח הזה.'}</p>`
+  const tbl = (hd, rows) => `<table class="t2"><thead><tr>${hd.map((h, i) => `<th scope="col"${i ? ' class="n"' : ''}>${h}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map((c, i) => `<td${i ? ' class="n"' : ''}>${c}</td>`).join('')}</tr>`).join('')}</tbody></table>`
+  const card = (h, sub, body) => `<div class="card"><h2>${h}</h2><p class="small mute" style="margin:2px 0 12px">${sub}</p>${body}</div>`
+  const see = t.see || {}, add = t.added || {}, c = t.contact || {}, mx = Math.max(...W.days.map(d => d.visits), 1), lost = (t.pay || 0) - (t.paid || 0), D = W.days
+  const ord = d => W.orders ? int((W.orders[d.day] || {}).n || 0) : '—'
+  return `${head}${err}<div${W.range !== WEBDAYS ? ' style="opacity:.5"' : ''}>
+  ${W.orders ? '' : '<div class="note">ההזמנות לא נקראו ממורנינג כרגע. שאר הנתונים מעודכנים.</div>'}
+  <div class="kpis">${kpi('ביקורים', int(V), V ? p1(t.mobile || 0, V) + ' מהטלפון' : '')}${kpi('לחצו על תשלום', int(t.pay || 0), p1(t.pay || 0, V) + ' מהביקורים')}${kpi('הזמנות ששולמו', O ? int(on) : '—', O ? p1(on, V) + ' מהביקורים' : '')}${kpi('הכנסות מהאתר', O ? money(os) : '—', 'כולל מע״מ ומשלוח')}</div>
+  ${D.length > 1 ? `<div class="card" style="margin-bottom:16px"><h2>ביקורים לפי יום</h2><p class="small mute" style="margin:2px 0 12px">ביקור הוא כניסה אחת לאתר, גם אם עברו בה בכמה דפים. היום העמוס ביותר: ${int(mx)}.</p>
+   <div class="webdays" aria-hidden="true">${D.map(d => `<i style="height:${d.visits / mx * 100}%" title="${dHe(d.day)}: ${nf0.format(d.visits)} ביקורים"></i>`).join('')}</div><div class="webx small mute"><span class="t">${dHe(D[0].day)}</span><span class="t">${dHe(D[D.length - 1].day)}</span></div>
+   <details style="margin-top:10px"><summary class="small mute" style="cursor:pointer">הצגה כטבלה</summary>${tbl(['יום', 'ביקורים', 'לחצו על תשלום', 'הזמנות'], [...D].reverse().map(d => [`<span class="t">${dHe(d.day)}</span>`, int(d.visits), int(d.pay), ord(d)]))}</details></div>` : ''}
+  <div class="g2" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr))">
+  ${card('הדרך להזמנה', 'כמה ביקורים הגיעו לכל שלב, ואיזה חלק מכל הביקורים', bars([['נכנסו לאתר', V], ['נכנסו לחנות', t.shop || 0], ['הוסיפו לסל', t.add || 0], ['פתחו את דף התשלום', t.cart || 0], ['לחצו על תשלום', t.pay || 0], ['השלימו תשלום', t.paid || 0]]) + (lost > 0 ? `<p class="small mute" style="margin:12px 0 0">${lost === 1 ? 'ביקור אחד לחץ' : nf0.format(lost) + ' ביקורים לחצו'} על תשלום ולא חזרו עם אישור, בשווי ${money(t.lostSum)}.${t.payerror ? ` ב־${nf0.format(t.payerror)} מהביקורים דף התשלום לא נפתח בגלל תקלה.` : ''}</p>` : ''))}
+  ${card('מאיפה הגיעו', 'מספר ביקורים מכל מקור', bars(webTop(t.src, webSrc, 8)))}
+  ${card('מוצרים בחנות', 'בכמה ביקורים ראו כל מוצר, ובכמה הוסיפו לסל', tbl(['מוצר', 'ראו', 'הוסיפו לסל'], WEBITEMS.map(([k, l]) => [l, int(see[k.startsWith('pack') ? 'pack' : k] || 0), k === 'gift' ? int(c.gift || 0) + ' לחצו' : int(add[k] || 0)])))}
+  ${card('הבירות', 'צפיות בדף הבירות, ובקבוקים שנכנסו לסל במארזים', tbl(['בירה', 'ראו', 'בקבוקים בסל'], WEBBEERS.map(([k, l]) => [l, int(see[k] || 0), int((t.beers || {})[k] || 0)])))}
+  ${card('דפים', 'בכמה ביקורים נכנסו לכל דף', bars(webTop(t.pages, p => WEBPAGES[p] || p, 9)))}
+  ${card('פניות', 'טפסים שנשלחו ולחיצות באתר', tbl(['מה', 'כמה'], [['טפסי פנייה', int(c.lead || 0)], ['לחיצות על הטלפון', int(c.tel || 0)], ['לחיצות על המייל', int(c.mail || 0)], ['לחיצות על אינסטגרם', int(c.ig || 0)]]))}
+  </div><p class="small mute">המדידה התחילה ב־<span class="t">${dHe(W.start)}</span>. הזמנות והכנסות מגיעות מהחשבוניות במורנינג, בלי הזמנות ניסיון.${own ? ' <button class="linkbtn small" data-act="weboff" style="min-height:0;font-size:13px">ניתוק נתוני האתר</button>' : ''}</p></div>`
+}
+
 /* ---------- drawing ---------- */
-const TABS = [['home', 'בית'], ['orders', 'הזמנות'], ['delivery', 'משלוחים'], ['calendar', 'יומן'], ['customers', 'לקוחות'], ['suppliers', 'ספקים'], ['stock', 'מוצרים ומלאי'], ['bottling', 'ביקבוק'], ['money', 'כספים'], ['books', 'דוח לרו״ח'], ['deposit', 'פיקדון'], ['settings', 'הגדרות']]
+const TABS = [['home', 'בית'], ['orders', 'הזמנות'], ['delivery', 'משלוחים'], ['calendar', 'יומן'], ['customers', 'לקוחות'], ['suppliers', 'ספקים'], ['stock', 'מוצרים ומלאי'], ['bottling', 'ביקבוק'], ['money', 'כספים'], ['books', 'דוח לרו״ח'], ['deposit', 'פיקדון'], ['site', 'אתר'], ['settings', 'הגדרות']]
 function draw() {
   const app = $('#app')
   if (NEED === 'login' || NEED === 'setup') { $('#nav').innerHTML = ''; $('#who').innerHTML = ''; app.innerHTML = `<div class="wrap">${NEED === 'setup' ? vSetup() : vLogin()}</div>`; return }
   if (!S) return
   // a brewer has one screen: bottling
-  const tabs = isBrewer() ? [['bottling', 'ביקבוק']] : TABS.filter(([k]) => !['money', 'deposit', 'books'].includes(k) || ME().finance)
+  const tabs = isBrewer() ? [['bottling', 'ביקבוק']] : TABS.filter(([k]) => !['money', 'deposit', 'books', 'site'].includes(k) || ME().finance)
   if (!tabs.some(([k]) => k === view)) view = isBrewer() ? 'bottling' : 'home'
   $('#nav').innerHTML = tabs.map(([k, l]) => `<a href="#${k}"${k === view ? ' aria-current="page"' : ''}>${l}</a>`).join('')
   $('#who').innerHTML = `<span class="who-n">${esc(ME().name || '')}</span><button data-act="logout">יציאה</button>`
-  const V = isBrewer() ? vBrewer : { home: vHome, orders: vOrders, delivery: vDelivery, calendar: vCalendar, customers: vCustomers, suppliers: vSuppliers, stock: vStock, bottling: vBottling, money: vMoney, books: vBooks, deposit: vDeposit, settings: vSettings }[view]
+  const V = isBrewer() ? vBrewer : { home: vHome, orders: vOrders, delivery: vDelivery, calendar: vCalendar, customers: vCustomers, suppliers: vSuppliers, stock: vStock, bottling: vBottling, money: vMoney, books: vBooks, deposit: vDeposit, site: vSite, settings: vSettings }[view]
   app.innerHTML = `<div class="wrap">${V()}</div>`
 }
 function vLogin() { return `<div class="auth"><form class="card authcard stack-f" data-form="login"><h1>כניסה</h1><p class="mute" style="margin:0">ניהול מבשלת שיטה: הזמנות, לקוחות, מלאי וכספים.</p><label>מספר טלפון<input name="phone" type="tel" inputmode="tel" autocomplete="tel" dir="ltr" required></label><label>סיסמה<input name="password" type="password" autocomplete="current-password" dir="ltr" required></label><button class="btn y big">כניסה</button></form></div>` }
@@ -1173,6 +1232,8 @@ const A = {
   cwk: (n) => { SEL.cw = +n === 0 ? 0 : (+SEL.cw || 0) + +n; draw() },
   ckt: (k) => { SEL.ckh = { ...(SEL.ckh || {}), [k]: !(SEL.ckh || {})[k] }; draw() },
   calorder: (cid, b) => { closeAll(); SEL.newCust = cid; SEL.newDue = b.dataset.d; orderModal(null); SEL.newCust = ''; SEL.newDue = ''; const cs = document.querySelector('#mbody [name=customerId]'); if (cs) cs.value = cid },
+  webr: (n) => { WEBDAYS = +n; loadSite() }, webload: () => loadSite(),
+  weboff: async (x, b) => { if (!armed(b)) return; if (await call('site', { clear: true }, 'נתוני האתר נותקו', b)) { WEB = null; loadSite() } },
   caloff: async (x, b) => { if (!armed(b)) return; const j = await call('calendar', { clear: true }, 'היומן נותק', b); if (j) CAL = null },
   run: (k) => runModal(k), areas: () => areasModal(), confirm: (id) => confirmModal(id),
   deliv: (c, b) => delivModal(b.dataset.k, c), kegret: (c, b) => kegModal(c, b.dataset.k || ''),
@@ -1295,6 +1356,7 @@ const FORMS = {
   receipt: async (fd, f, b) => { const j = await call('receipt', { id: f.dataset.id, date: fd.get('date'), description: fd.get('description'), send: !!fd.get('send') }, '', b); if (j) { closeM(); toast('קבלה ' + (j.number || '') + ' הופקה במורנינג'); loadBooks(false, true) } },
   bankskip: async (fd, f, b) => { const j = await call('bankskip', { id: f.dataset.id, why: fd.get('why'), note: fd.get('note') }, 'סומן', b); if (j) { closeM(); loadBooks(false, true) } },
   acctitem: async (fd, f, b) => { const j = await call('acctitem', { text: fd.get('text'), amount: fd.get('amount') }, 'נרשם', b); if (j) { closeM(); loadBooks(false, true) } },
+  site: async (fd, f, b) => { const j = await call('site', { url: String(fd.get('url')).trim() }, 'נתוני האתר מחוברים', b); if (j) { WEB = null; loadSite() } },
   gmail: async (fd, f, b) => { const j = await call('gmail', { user: fd.get('user'), pass: fd.get('pass') }, 'התיבה מחוברת', b); if (j) { f.reset(); BK = null } },
   acctcfg: async (fd, f, b) => { const j = await call('acctcfg', { to: fd.get('to'), morning: fd.get('morning'), autoFrom: fd.get('autoFrom'), autoSend: !!fd.get('autoSend'), autoFwd: !!fd.get('autoFwd') }, 'נשמר', b); if (j) { BK = null; S.acct = { ...S.acct, autoSend: !!fd.get('autoSend'), autoFwd: !!fd.get('autoFwd') } } },
   bottle: async (fd, f, b) => {
@@ -1328,7 +1390,7 @@ document.addEventListener('submit', e => {
 })
 // the money page's derived numbers wait for data from Morning; refresh them when F changes
 const _loadFin = loadFin
-function onHash() { const h = location.hash.slice(1); view = TABS.some(([k]) => k === h) ? h : 'home'; draw(); if (S && ME().finance && S.morning.configured && !F && !FBUSY && view !== 'stock' && view !== 'settings') _loadFin(false); if (S && ME().finance && view === 'deposit' && !DEPBUSY) loadDep(false, !!DEP); if (S && ME().finance && S.morning.configured && view === 'books' && !BKBUSY) loadBooks(false, !!BK); if (S && ME().finance && view === 'bottling' && !BTBUSY) loadBot(false) }
+function onHash() { const h = location.hash.slice(1); view = TABS.some(([k]) => k === h) ? h : 'home'; draw(); if (S && ME().finance && S.morning.configured && !F && !FBUSY && view !== 'stock' && view !== 'settings') _loadFin(false); if (S && ME().finance && view === 'deposit' && !DEPBUSY) loadDep(false, !!DEP); if (S && ME().finance && view === 'site') loadSite(); if (S && ME().finance && S.morning.configured && view === 'books' && !BKBUSY) loadBooks(false, !!BK); if (S && ME().finance && view === 'bottling' && !BTBUSY) loadBot(false) }
 window.addEventListener('hashchange', onHash)
 // Morning changes while the app stays open (a receipt, an approved expense): what is on screen is read again when the
 // app comes back to the front, and every 5 minutes while it is in front, unless Ben is in the middle of typing.
