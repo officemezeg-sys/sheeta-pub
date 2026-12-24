@@ -185,3 +185,55 @@ export function receiptBody(s, { date, description, send = false, emails = [] } 
     linkedDocumentIds: s.invoices.map(d => d.id), linkType: 'link',
   }
 }
+
+/* ---------- what we owe suppliers: every invoice in Morning against the money that really left (Ben, 24.12.2026) ---------- */
+// Morning marks an expense as paid by the payment method someone picked, not by the bank. So each invoice is checked against
+// the bank and card charges, and one marked as paid with no payment that fits is shown to Ben.
+const NO_TRACE = [1, 5, 10, 11] // cash, PayPal, a payment app, other: these need not show in the bank or on the card
+const DEBT_WAIT = 5 // days before asking: the card reports a charge a day or two late, and the bank data arrives once a day
+const LATE_PAY = 120 // a supplier may be paid months after the invoice (שוטף + 90), later than matchCharges looks
+const GENERIC = /^כללי$/ // Morning's placeholder supplier: the name says nothing
+
+// expenses: Morning's approved expenses { id, date, supplier, supplierId, number, docType, total, paid, payType }.
+// rows: bankOf rows (all of them), or null when the bank was not read. dec: Ben's answers by expense id { st: 'owe'|'paid' }.
+// upTo: the day the bank data was last read. Returns rows { id, supplier, number, date, total, st, why, pay, hint }, where st is
+// owe (not paid), ask (marked as paid, no payment found: Ben decides), found (marked unpaid, but the payment is there),
+// said (Ben said it was paid).
+// Invoices that are paid as Morning says are left out.
+export function debtsOf(expenses, rows, dec = {}, upTo = '') {
+  const pay = new Map(), out = []
+  const tot = e => Math.abs(+e.total || 0), isDebt = e => +e.total > 0 && +e.docType !== 330
+  const same = (a, b) => !GENERIC.test(a.supplier) && (a.supplierId && b.supplierId ? a.supplierId === b.supplierId : sameName(a.supplier, b.supplier))
+  if (rows) {
+    const outs = rows.filter(r => r.dir === 'out')
+    for (const r of outs) for (const d of r.docs || []) if (d.key.startsWith('e:')) pay.set(d.key.slice(2), r)
+    // a payment by the supplier's name that no document took, made long after the invoice
+    for (const r of outs.filter(x => x.st === 'open').sort((a, b) => (a.date < b.date ? -1 : 1))) {
+      const c = expenses.filter(e => isDebt(e) && !pay.has(e.id) && +e.docType !== 400 && sameName(e.supplier, r.name) && dayMs(r.date) >= dayMs(e.date) && gap(e.date, r.date) <= LATE_PAY)
+        .sort((a, b) => (a.date < b.date ? -1 : 1)).slice(0, 12)
+      const one = c.find(e => Math.abs(tot(e) - r.amount) <= 1), hit = one ? [one] : subset(c, r.amount)
+      if (hit) for (const e of hit) pay.set(e.id, r)
+    }
+  }
+  // the supplier's own receipt for the invoice settles it too
+  const receipts = expenses.filter(e => +e.docType === 400 && +e.total > 0).sort((a, b) => (a.date < b.date ? -1 : 1)), covered = new Set()
+  const under = r => expenses.filter(e => isDebt(e) && ![400, 320].includes(+e.docType) && !covered.has(e.id) && same(e, r) && dayMs(r.date) >= dayMs(e.date) && gap(e.date, r.date) <= LATE_PAY)
+  for (const r of receipts) {
+    const c = under(r).sort((a, b) => (a.date < b.date ? -1 : 1)).slice(0, 12), one = c.find(e => Math.abs(tot(e) - tot(r)) <= 1), hit = one ? [one] : subset(c, tot(r))
+    if (hit) for (const e of hit) covered.add(e.id)
+  }
+  for (const e of expenses) {
+    if (!isDebt(e)) continue
+    const r = pay.get(e.id), d = dec[e.id]
+    const row = { id: e.id, date: e.date, supplier: e.supplier, number: e.number, total: e.total, file: e.file || '', marked: !!e.paid, st: '', why: '', pay: r ? { date: r.date, amount: r.amount, src: r.src } : null, hint: null }
+    if (r) { if (e.paid === false) out.push({ ...row, st: 'found', why: 'נמצא תשלום' }); continue } // money that left beats every mark
+    if (d && d.st === 'paid') { out.push({ ...row, st: 'said', why: 'סימנת ששולם' }); continue }
+    if (d && d.st === 'owe') { out.push({ ...row, st: 'owe', why: 'סימנת שלא שולם' }); continue }
+    if (e.paid === false) { out.push({ ...row, st: 'owe', why: 'רשום במורנינג כלא שולם' }); continue }
+    if (!rows || [320, 400].includes(+e.docType) || covered.has(e.id) || NO_TRACE.includes(+e.payType)) continue
+    if (upTo && (dayMs(upTo) - dayMs(e.date)) / DAY < DEBT_WAIT) continue
+    const rc = receipts.find(x => same(x, e) && dayMs(x.date) >= dayMs(e.date) && tot(x) > tot(e) && gap(x.date, e.date) <= LATE_PAY)
+    out.push({ ...row, st: 'ask', why: 'רשום במורנינג כשולם, ולא נמצא תשלום', hint: rc ? { number: rc.number, date: rc.date, total: rc.total } : null })
+  }
+  return out.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
+}
