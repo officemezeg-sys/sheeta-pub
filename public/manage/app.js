@@ -551,14 +551,14 @@ function bkCalc() {
   const tillMiss = (BK.pub && BK.pub.missing) || []
   const noFile = exps.filter(e => acctOf('e:' + e.id, e).st === 'nofile')
   const now = Date.now()
-  const mailSt = m => m.items.length ? 'in' : m.skip ? 'skip' : m.appFwd && now - m.appFwd.at < 60 * 60e3 ? 'wait' : m.invoice ? 'missing' : 'other'
-  const missing = mails.filter(m => mailSt(m) === 'missing'), waiting = mails.filter(m => mailSt(m) === 'wait')
+  const mailSt = m => m.items.length ? 'in' : m.skip ? 'skip' : m.appFwd && now - m.appFwd.at < 60 * 60e3 ? 'wait' : m.appFwd || (m.forwardedAt || []).length ? 'sent' : m.invoice ? 'missing' : m.maybe ? 'maybe' : 'other'
+  const missing = mails.filter(m => mailSt(m) === 'missing'), waiting = mails.filter(m => mailSt(m) === 'wait'), lost = mails.filter(m => mailSt(m) === 'sent' && m.invoice), maybe = mails.filter(m => mailSt(m) === 'maybe' && BK.auto && BK.auto.since && m.at >= BK.auto.since)
   const items = Object.entries(BK.items || {}).map(([id, x]) => ({ id, ...x }))
   // bank and card lines with no document in Morning: new ones one by one, older ones as one line
   const bFrom = BK.bankSince ? addDays(ilDay(BK.bankSince), -3) : S.today
   const rcpts = BK.receipts || [], rcIds = new Set(rcpts.map(x => x.id))
   const bOpen = ((BK.bank && BK.bank.rows) || []).filter(r => r.st === 'open' && !rcIds.has(r.id)), bNew = bOpen.filter(r => r.date >= bFrom), bOld = bOpen.filter(r => r.date < bFrom)
-  const issues = rcpts.length + bNew.length + (bOld.length ? 1 : 0) + (BK.bankError ? 1 : 0) + (!BK.gmail.configured ? 1 : 0) + (BK.gmail.error ? 1 : 0) + drafts.length + missing.length + (BK.deals || []).length + (unsent.length ? 1 : 0) + noFile.length + items.length + (BK.draftsError ? 1 : 0) + bad.length + tillMiss.length + (stale ? 1 : 0) + (BK.pubError ? 1 : 0)
+  const issues = rcpts.length + bNew.length + (bOld.length ? 1 : 0) + (BK.bankError ? 1 : 0) + (!BK.gmail.configured ? 1 : 0) + (BK.gmail.error ? 1 : 0) + drafts.length + missing.length + lost.length + maybe.length + (BK.deals || []).length + (unsent.length ? 1 : 0) + noFile.length + items.length + (BK.draftsError ? 1 : 0) + bad.length + tillMiss.length + (stale ? 1 : 0) + (BK.pubError ? 1 : 0)
   const pd = docs.filter(d => inPer(P, d.date.slice(0, 7))).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : (+a.number) - (+b.number)))
   const pe = exps.filter(e => inPer(P, e.reportMonth || e.month)).sort((a, b) => (a.date < b.date ? -1 : 1))
   const pr = drafts.filter(d => inPer(P, d.reportMonth || d.date.slice(0, 7)))
@@ -575,7 +575,7 @@ function bkCalc() {
   const pp = ((BK.pub && BK.pub.days) || []).filter(x => inPer(P, x.date.slice(0, 7))), ppm = tillMiss.filter(ds => inPer(P, ds.slice(0, 7)))
   tot.pub = sum(pp, x => x.total); tot.pubDays = pp.length
   const pb = ((BK.bank && BK.bank.rows) || []).filter(r => inPer(P, r.date.slice(0, 7)))
-  return { P, rcpts, itemName, unsent, old, bad, stale, tillMiss, noFile, mailSt, missing, waiting, items, issues, bOpen, bNew, bOld, bFrom, pb, pd, pe, pr, pm, pp, ppm, tot }
+  return { P, rcpts, itemName, unsent, old, bad, stale, tillMiss, noFile, mailSt, missing, lost, maybe, waiting, items, issues, bOpen, bNew, bOld, bFrom, pb, pd, pe, pr, pm, pp, ppm, tot }
 }
 function vBooks() {
   const note = finNote()
@@ -590,8 +590,10 @@ function vBooks() {
     const stTxt = st === 'in' ? it.map(x => `<span class="pill ${x.kind === 'אושרה' ? 'ok' : 'warn'}">${x.kind}: ${esc(x.d.supplier || 'בלי ספק')}${x.d.total ? ' ' + nf0.format(Math.abs(x.d.total)) + ' ₪' : ''}</span>`).join(' ') || '<span class="pill ok">במורנינג</span>'
       : st === 'skip' ? `<span class="pill">סומן: ${esc(SKIPW[m.skip.why] || m.skip.why)}</span> <button class="linkbtn" data-act="mailunskip" data-id="${esc(m.id)}">ביטול</button>`
       : st === 'wait' ? `<span class="pill">הועבר ב־${ilTime(m.appFwd.at)}, מחכה למורנינג</span>`
+      : st === 'sent' ? `<span class="pill">כבר הועבר למורנינג</span>`
+      : st === 'maybe' ? `<span class="pill warn">לבדוק אם זו חשבונית</span>`
       : st === 'missing' ? `<span class="pill bad">לא הגיע למורנינג</span>` : '<span class="small mute">לא נראה כמו חשבונית</span>'
-    const acts = st === 'missing' || st === 'other' ? `<div class="small" style="margin-top:4px"><button class="linkbtn" data-act="mailfwd" data-id="${esc(m.id)}">להעביר למורנינג</button> · <button class="linkbtn" data-act="mailskipm" data-id="${esc(m.id)}">${st === 'missing' ? 'זו לא חשבונית / טופל' : 'סימון כטופל'}</button></div>` : ''
+    const acts = st === 'sent' ? `<div class="small" style="margin-top:4px"><button class="linkbtn" data-act="mailfwd" data-id="${esc(m.id)}" data-again="1">להעביר שוב</button></div>` : st === 'missing' || st === 'maybe' || st === 'other' ? `<div class="small" style="margin-top:4px"><button class="linkbtn" data-act="mailfwd" data-id="${esc(m.id)}">להעביר למורנינג</button> · <button class="linkbtn" data-act="mailskipm" data-id="${esc(m.id)}">${st === 'other' ? 'סימון כטופל' : 'זו לא חשבונית / טופל'}</button></div>` : ''
     return `<tr><td class="t" data-l="התקבל">${dHe(ilDay(m.at))} <span class="small mute">${ilTime(m.at)}</span></td><td data-l="מאת">${esc(m.fromName || m.from)}<div class="small mute" dir="ltr" style="text-align:start">${esc(m.from)}</div></td><td data-l="נושא">${esc(m.subject || '(בלי נושא)')}<div class="small mute">${m.files.map(f => esc(f.name)).join(' · ')}</div></td><td data-l="במורנינג">${stTxt}${acts}</td></tr>`
   }
   // what is open, across all months since 18.10
@@ -601,6 +603,8 @@ function vBooks() {
   if (BK.draftsError) al.push(`<div class="alert"><span class="pill bad">מורנינג</span><div class="grow">הטיוטות לא נטענו: ${esc(BK.draftsError)}</div></div>`)
   for (const d of (BK.drafts || []).slice().sort((a, b) => a.created - b.created)) al.push(`<div class="alert"><span class="pill warn">טיוטה</span><div class="grow">במורנינג מחכה לאישור${d.empty ? ' (מורנינג לא זיהה את הפרטים)' : d.defaults ? ' (לבדוק ספק וסיווג)' : ''}: <b>${esc(d.supplier || 'בלי ספק')}</b>${d.number ? ' ' + esc(d.number) : ''}${d.total ? ', ' + money(d.total) : ''} · נכנסה ${dHe(ilDay(d.created))}${d.file ? ` · <a href="${esc(d.file)}" target="_blank" rel="noopener">הקובץ</a>` : ''}<div class="small mute">מאשרים או מוחקים במורנינג, בהוצאות ← טיוטות.</div></div></div>`)
   for (const m of C.missing) al.push(`<div class="alert"><span class="pill bad">מייל</span><div class="grow">חשבונית במייל שלא הגיעה למורנינג: <b>${esc(m.fromName || m.from)}</b>, "${esc(m.subject)}" · ${dHe(ilDay(m.at))}<div class="small" style="margin-top:2px"><button class="linkbtn" data-act="mailfwd" data-id="${esc(m.id)}">להעביר למורנינג</button> · <button class="linkbtn" data-act="mailskipm" data-id="${esc(m.id)}">זו לא חשבונית / טופל</button></div></div></div>`)
+  for (const m of C.lost) al.push(`<div class="alert"><span class="pill warn">מייל</span><div class="grow">חשבונית שהועברה למורנינג, ולא נמצאו לה שם טיוטה או הוצאה: <b>${esc(m.fromName || m.from)}</b>, "${esc(m.subject)}" · ${dHe(ilDay(m.at))}. לחפש אותה קודם במורנינג, כדי לא ליצור כפילות.<div class="small" style="margin-top:2px"><button class="linkbtn" data-act="mailfwd" data-id="${esc(m.id)}" data-again="1">להעביר שוב</button> · <button class="linkbtn" data-act="mailskipm" data-id="${esc(m.id)}">טופל</button></div></div></div>`)
+  for (const m of C.maybe) al.push(`<div class="alert"><span class="pill warn">מייל</span><div class="grow">לא ברור אם יש כאן חשבונית, ולכן לא הועבר למורנינג: <b>${esc(m.fromName || m.from)}</b>, "${esc(m.subject)}" · ${dHe(ilDay(m.at))}<div class="small" style="margin-top:2px"><button class="linkbtn" data-act="mailfwd" data-id="${esc(m.id)}">זו חשבונית, להעביר למורנינג</button> · <button class="linkbtn" data-act="mailskipm" data-id="${esc(m.id)}">זו לא חשבונית / טופל</button></div></div></div>`)
   for (const m of C.waiting) al.push(`<div class="alert"><span class="pill">מייל</span><div class="grow">הועבר למורנינג ב־${ilTime(m.appFwd.at)}: "${esc(m.subject)}". הטיוטה מופיעה בדרך כלל תוך כמה דקות.</div></div>`)
   for (const x of C.rcpts) al.push(`<div class="alert"><span class="pill bad">קבלה</span><div class="grow"><b>${esc(x.client)}</b> העביר ${money(x.amount)} ב־${dHe(x.date)} על ${esc(x.description.replace('תשלום על ', ''))}${x.withheld ? ` (ועוד ${money(x.withheld)} ניכוי במקור)` : ''}, והחשבונית עדיין פתוחה במורנינג. מומלץ להפיק קבלה.<div style="margin-top:6px"><button class="btn sm y" data-act="rcptm" data-id="${esc(x.id)}">טיוטת הקבלה</button> <button class="linkbtn" data-act="bankskipm" data-id="${esc(x.id)}">כבר טופל / לא צריך</button></div></div></div>`)
   for (const x of BK.deals || []) al.push(`<div class="alert"><span class="pill bad">חשבונית מס</span><div class="grow"><b>${esc(x.client)}</b> שילם על חשבון עסקה ${esc(x.number)} (${money(Math.abs(x.total))}, קבלה ${esc(x.receipts.map(r => r.number).join(', '))}), ועוד לא הופקה חשבונית מס. מפיקים אותה במורנינג מתוך חשבון העסקה.</div></div>`)
@@ -1270,7 +1274,7 @@ const A = {
   acctallold: (x, b) => { if (armed(b)) acctAll(b, 'old') },
   acctresend: (k, b) => acctAll(b, k),
   acctmark: async (k, b) => { if (await call('acctmark', { key: k }, 'סומן כנשלח', b)) loadBooks(false, true) },
-  mailfwd: async (id, b) => { if (!armed(b)) return; const j = await call('mailfwd', { id }, '', b); if (j) { toast(`הועבר למורנינג (${j.files} קבצים). הטיוטה תופיע תוך כמה דקות`); loadBooks(false, true) } },
+  mailfwd: async (id, b) => { if (!armed(b)) return; const j = await call('mailfwd', { id, again: !!(b && b.dataset.again) }, '', b); if (j) { toast(`הועבר למורנינג (${j.files} קבצים). הטיוטה תופיע תוך כמה דקות`); loadBooks(false, true) } },
   mailskipm: (id) => skipModal(id),
   arlist: () => arModal(),
   inclist: () => incModal(),
