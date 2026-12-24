@@ -78,6 +78,24 @@ export function matchMail(mails, items, appFwd = {}) {
   return { byMail, byItem }
 }
 
+// Is a mail with files an invoice? Only 'yes' is ever forwarded to Morning by itself (Ben, 24.12.2026: quotes, forms and
+// repeats were piling up there). 'maybe' is shown to Ben to decide. 'no' is not counted.
+// A name counts, a word in the body does not: a quote says "INVOICE" and a contract says "קבלה" somewhere in the text.
+const HEB = '\u05d0-\u05ea'
+const DOC_RE = new RegExp(`חשבונית(?![${HEB}])|חשבוניות מס|חש['׳]\\s*בילינג|(?<![${HEB}])קבלה(?![${HEB}])|זיכוי|מסמך חשבונאי|invoice|receipt|credit note`, 'i')
+const DOC_FILE_RE = /^(IN|SI|RC|INV)[-_ ]?\d{5,}/i // the way suppliers' systems name an invoice file
+const NOT_DOC_RE = new RegExp(`הצעת מחיר|הצעה|quot(e|ation)|pro-?forma|פרופורמה|הסכם|agreement|contract|תנאי שימוש|terms|טופס|טפסים|רישיון|ברוך הבא|ברוכים הבאים|welcome|הצטרפ|חשבוניות פתוחות|כרטסת|(?<![${HEB}])יתרה|statement|תעודת משלוח|delivery note|הזמנת רכש|purchase order`, 'i')
+export function mailKind(subject, files, inBody) {
+  const subj = String(subject || ''), names = (files || []).map(f => String(f.name || '').replace(/_/g, ' '))
+  if (names.some(n => (DOC_RE.test(n) || DOC_FILE_RE.test(n)) && !NOT_DOC_RE.test(n))) return 'yes'
+  const doc = DOC_RE.test(subj), not = NOT_DOC_RE.test(subj)
+  if (doc) return not ? 'maybe' : 'yes'
+  if (not) return 'no'
+  return inBody && names.length ? 'maybe' : 'no'
+}
+// The logos in a mail signature: Outlook names them image001.png, Outlook-abc.png. Each one became a draft in Morning.
+export const isSignature = (name, size) => /^(image\d{3}|outlook-[\w-]+)\.(png|jpe?g|gif)$/i.test(String(name || '')) && (Number(size) || 0) < 200e3
+
 // Income documents the accountant needs: tax invoices, invoice-receipts, credit notes and receipts (not quotes or transaction accounts).
 export const ACCT_DOC = new Set([305, 320, 330, 400])
 

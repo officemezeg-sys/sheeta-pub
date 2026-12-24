@@ -1130,7 +1130,7 @@ async function gather(force) {
     const all = mc.mails.map(x => ({ ...x, files: x.files || [] }))
     const { byMail } = matchMail(all, items, A.fwd || {})
     mails = all.filter(x => !x.toMorning).map(x => ({
-      id: x.id, at: x.at, subject: x.subject, from: x.from, fromName: x.fromName, invoice: !!x.invoice,
+      id: x.id, at: x.at, subject: x.subject, from: x.from, fromName: x.fromName, invoice: !!x.invoice, maybe: !!x.maybe,
       files: x.files.map(f => ({ name: f.name, size: f.size })), items: byMail[x.id] || [], forwardedAt: x.forwardedAt || [],
       skip: (A.skip || {})[x.id] || null, appFwd: (A.fwd || {})[x.id] || null,
     })).sort((a, b) => b.at - a.at)
@@ -1211,9 +1211,10 @@ const mailIdOk = id => /^[A-Za-z0-9_-]{1,40}$/.test(String(id || ''))
 async function mailFwd(sess, b) {
   finGuard(sess)
   const id = clean(b.id, 40); if (!mailIdOk(id)) bad('מייל לא תקין')
-  return fwdMail(id, sess.name)
+  return fwdMail(id, sess.name, false, !!b.again)
 }
-async function fwdMail(id, by, auto) {
+// again: Ben asked to send once more a mail that was already forwarded.
+async function fwdMail(id, by, auto, again) {
   const [acct, g, c] = await Promise.all([read(ACCT), mailCfg(), read('cache/mail')])
   const cfg = acctCfgOf(acct)
   if (!g) bad('תיבת המייל עוד לא מחוברת', 412)
@@ -1224,8 +1225,18 @@ async function fwdMail(id, by, auto) {
   let files
   try { files = await mailFiles(g, mm.uid, mm.files) } catch (e) { bad(mailError(e), 502) }
   if (!files.length) bad('הקבצים לא ירדו מהמייל')
+  // The forward is recorded before the mail leaves, so two clicks or two runs of the check at once send it only once.
+  const claim = Date.now() + '-' + Math.random().toString(36).slice(2, 8)
+  let before = null
+  const rec = await mutate(ACCT, d => {
+    d.fwd = d.fwd || {}; before = d.fwd[id] || null
+    if (before && (!again || Date.now() - before.at < 2 * 60e3)) return undefined
+    d.fwd[id] = { at: Date.now(), by, claim, ...(auto ? { auto: true } : {}) }; return d
+  })
+  if (((rec.fwd || {})[id] || {}).claim !== claim) bad('המייל הזה כבר הועבר למורנינג', 409)
+  const undo = () => mutate(ACCT, d => { if (((d.fwd || {})[id] || {}).claim !== claim) return undefined; if (before) d.fwd[id] = before; else delete d.fwd[id]; return d })
   const [r] = await sendMails(g, [{ to: cfg.morning, subject: 'Fwd: ' + (mm.subject || 'חשבונית'), text: `הועבר מאפליקציית הניהול.\nמאת: ${mm.fromName ? mm.fromName + ' ' : ''}<${mm.from}>\nהתקבל: ${new Date(mm.at).toLocaleString('he-IL', { timeZone: TZ })}`, attachments: files }])
-  if (!r || !r.ok) bad((r && r.why) || 'לא נשלח', 502)
+  if (!r || !r.ok) { await undo(); bad((r && r.why) || 'לא נשלח', 502) }
   await mutate(ACCT, d => { d.fwd = d.fwd || {}; d.fwd[id] = { at: Date.now(), by, msg: clean(r.id, 200), ...(auto ? { auto: true } : {}) }; return d })
   return { files: files.length }
 }
@@ -1479,8 +1490,10 @@ export async function check({ now = Date.now(), push = notify } = {}) {
       if (!(cfg.autoFwd && g && emailOk(cfg.morning) && x.files.length) || (tries['f:' + x.id] || 0) >= 3) { add('mail', (x.files.length ? 'חשבונית במייל לא הגיעה למורנינג: ' : 'מייל שנראה כמו חשבונית, בלי קובץ שאפשר להעביר: ') + mailT(x), 'mmiss:' + x.id); continue }
       if (out.fwd >= 2 || left() < 7000) continue
       try { const r = await fwdMail(x.id, BY_AUTO, true); out.fwd++; add('fwd', `${mailT(x)} (${r.files === 1 ? 'קובץ אחד' : r.files + ' קבצים'})`, 'fwd:' + x.id) }
-      catch (e) { tries['f:' + x.id] = (tries['f:' + x.id] || 0) + 1; if (tries['f:' + x.id] >= 3) add('fail', 'לא הצלחתי להעביר למורנינג: ' + mailT(x) + ' (' + ((e && e.message) || 'תקלה') + ')', 'fwdfail:' + x.id) }
+      catch (e) { if (e instanceof HttpError && e.status === 409) continue; tries['f:' + x.id] = (tries['f:' + x.id] || 0) + 1; if (tries['f:' + x.id] >= 3) add('fail', 'לא הצלחתי להעביר למורנינג: ' + mailT(x) + ' (' + ((e && e.message) || 'תקלה') + ')', 'fwdfail:' + x.id) }
     }
+    // a mail that only mentions an invoice in its text: Ben decides, nothing is forwarded
+    for (const x of mails.filter(x => x.at >= au.since && x.maybe && !x.items.length && !x.skip && !x.appFwd && !x.forwardedAt.length && now - x.at >= WAIT_FWD)) add('mail', 'לא ברור אם יש כאן חשבונית, ולכן לא הועבר למורנינג: ' + mailT(x), 'mmaybe:' + x.id)
     au.tries = tries
 
     // the evening summary, every day from 20:00

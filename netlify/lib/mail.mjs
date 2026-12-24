@@ -8,8 +8,8 @@ const FILE = /^(application\/pdf|image\/(png|jpe?g|heic|heif|webp|gif|tiff?))$/i
 const EXT = /\.(pdf|png|jpe?g|heic|heif|webp|gif|tiff?)$/i
 // The words the Gmail filter uses, and a few more that suppliers write.
 import { tnefFiles } from './tnef.mjs'
+import { mailKind, isSignature } from './books.mjs'
 const KW = '(חשבונית OR החשבונית OR חשבוניות OR קבלה OR קבלות OR invoice OR receipt OR "דרישת תשלום" OR "חשבון חודשי")'
-export const INVOICE_RE = /חשבוני|קבל[הות]|invoice|receipt|דרישת תשלום|חשבון חודשי|bill\b/i
 
 let _imap = null, _smtp = null
 export function useMail(imapFactory, smtpFactory) { _imap = imapFactory; _smtp = smtpFactory } // for local tests
@@ -55,7 +55,7 @@ export function filesOf(node, out = []) {
   const type = String(node.type || '').toLowerCase(), size = Number(node.size) || 0
   if (/^(text|multipart|message)\//.test(type)) return out
   const name = nameOf(node.dispositionParameters, 'filename') || nameOf(node.parameters, 'name')
-  if (!(FILE.test(type) || EXT.test(name)) || size < 100) return out // an empty "noname" part is not a file
+  if (!(FILE.test(type) || EXT.test(name)) || size < 100 || isSignature(name, size)) return out // an empty "noname" part or a signature logo is not a file
   out.push({ name: name || (type === 'application/pdf' ? 'file.pdf' : 'image.' + (type.split('/')[1] || 'jpg')), type, size, part: node.part || '1' })
   return out
 }
@@ -91,7 +91,7 @@ export async function scanMail(cfg, { since, morning, known = {} }) {
             id: String(m.emailId || m.uid), uid: m.uid, at: new Date(m.internalDate || env.date || Date.now()).getTime(), subject,
             from: String(from.address || '').toLowerCase(), fromName: String(from.name || '').slice(0, 80),
             files, toMorning: !!morning && to.includes(String(morning).toLowerCase()),
-            invoice: (kw ? kw.has(m.uid) : false) || INVOICE_RE.test(subject) || files.some(f => INVOICE_RE.test(f.name)),
+            inBody: kw ? kw.has(m.uid) : false,
           })
           if (!files.length) bare.push(mails[mails.length - 1])
         }
@@ -101,7 +101,7 @@ export async function scanMail(cfg, { since, morning, known = {} }) {
       const parsed = {}
       const got = id => Array.isArray(known[id]) && known[id].length
       for (const m of bare) if (got(m.id)) m.files = known[m.id]
-      const todo = bare.filter(m => !got(m.id)).sort((a, b) => (b.invoice - a.invoice) || (b.at - a.at)).slice(0, 10)
+      const todo = bare.filter(m => !got(m.id)).sort((a, b) => (b.inBody - a.inBody) || (b.at - a.at)).slice(0, 10)
       for (const m of todo) {
         try {
           const files = await parsedFiles(c, m.uid)
@@ -109,7 +109,7 @@ export async function scanMail(cfg, { since, morning, known = {} }) {
           if (m.files.length) parsed[m.id] = m.files
         } catch (e) { console.error('parse mail', m.uid, e && e.message) }
       }
-      for (const m of bare) if (!m.invoice && m.files.some(f => INVOICE_RE.test(f.name))) m.invoice = true
+      for (const m of mails) { m.files = m.files.filter(f => !isSignature(f.name, f.size)); const k = mailKind(m.subject, m.files, m.inBody); m.invoice = k === 'yes'; m.maybe = k === 'maybe' }
       mails.parsed = parsed
       return mails
     } finally { lock.release() }
@@ -131,7 +131,7 @@ async function parsedFiles(c, uid) {
     if (/ms-tnef/i.test(String(a.contentType || '')) || /^winmail\.dat$/i.test(a.filename || '')) { for (const f of tnefFiles(a.content)) all.push({ filename: f.filename || 'file', contentType: typeOfName(f.filename || ''), content: f.content }); continue }
     all.push({ filename: a.filename || (String(a.contentType).includes('pdf') ? 'file.pdf' : 'image.jpg'), contentType: a.contentType, content: a.content })
   }
-  return all.filter(a => a.content.length >= 100 && (FILE.test(String(a.contentType || '')) || EXT.test(a.filename || '')))
+  return all.filter(a => a.content.length >= 100 && !isSignature(a.filename, a.content.length) && (FILE.test(String(a.contentType || '')) || EXT.test(a.filename || '')))
 }
 // Download one mail's PDFs and pictures (by UID in All Mail).
 export async function mailFiles(cfg, uid, parts) {
