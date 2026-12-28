@@ -889,16 +889,18 @@ function oweParts() {
 }
 const debtName = d => `${esc(d.supplier || 'בלי ספק')} ${esc(d.number)}`
 const debtHint = d => d.hint ? ` יש מהספק קבלה ${esc(d.hint.number)} מ־${dHe(d.hint.date)} על ${money(d.hint.total)}, ואולי היא כוללת גם את זו.` : ''
-const debtBtns = d => `<button class="linkbtn" data-act="debtowe" data-id="${esc(d.id)}">לא שולם</button> · <button class="linkbtn" data-act="debtpaid" data-id="${esc(d.id)}">שולם</button>`
+const autoBtn = d => d.supplier && d.supplier !== 'כללי' ? `<button class="linkbtn" data-act="autopay" data-id="${esc(d.id)}">הספק בהוראת קבע</button>` : ''
+const debtBtns = d => `<button class="linkbtn" data-act="debtowe" data-id="${esc(d.id)}">לא שולם</button> · <button class="linkbtn" data-act="debtpaid" data-id="${esc(d.id)}">שולם</button>${autoBtn(d) ? ' · ' + autoBtn(d) : ''}`
 const debtUndo = d => `<button class="linkbtn" data-act="debtundo" data-id="${esc(d.id)}">ביטול הסימון</button>`
 function oweModal() {
   if (!F) return
   openM(() => {
     const O = oweParts(), row = (d, note, btns) => `<div class="li"><span class="grow">${debtName(d)} · ${dHe(d.date)}${d.file ? ` · <a class="small" href="${esc(d.file)}" target="_blank" rel="noopener">החשבונית</a>` : ''}<div class="small mute">${note}${btns ? ' ' + btns : ''}</div></span>${money(d.total)}</div>`
-    return `<h2>אני חייב: ${money(O.total)}</h2><div class="list" style="margin-top:8px">${O.cards.map(a => `<div class="li"><span class="grow">${esc(a.name)}, יורד ב־${a.chargeDay || 20} לחודש</span>${money(a.balance)}</div>`).join('')}${O.owe.map(d => row(d, d.why + '.', d.why === 'סימנת שלא שולם' ? debtUndo(d) : '')).join('')}${!O.cards.length && !O.owe.length ? '<p class="mute">אין חובות פתוחים שהאפליקציה רואה.</p>' : ''}</div>
+    return `<h2>אני חייב: ${money(O.total)}</h2><div class="list" style="margin-top:8px">${O.cards.map(a => `<div class="li"><span class="grow">${esc(a.name)}, יורד ב־${a.chargeDay || 20} לחודש</span>${money(a.balance)}</div>`).join('')}${O.owe.map(d => row(d, d.why + '.', d.why === 'סימנת שלא שולם' ? debtUndo(d) : autoBtn(d))).join('')}${!O.cards.length && !O.owe.length ? '<p class="mute">אין חובות פתוחים שהאפליקציה רואה.</p>' : ''}</div>
      ${O.ask.length ? `<h3 style="margin:16px 0 4px">לבדיקה: ${money(sum(O.ask, d => d.total))}</h3><p class="small mute" style="margin:0 0 6px">רשומות במורנינג כשולמו, אבל לא נמצא להן תשלום בבנק או בכרטיס. עוד לא נספרות בחוב. "לא שולם" מוסיף אותן.</p><div class="list">${O.ask.map(d => row(d, debtHint(d), debtBtns(d))).join('')}</div>` : ''}
-     ${O.found.length ? `<h3 style="margin:16px 0 4px">שולמו, ועוד לא סומנו במורנינג</h3><div class="list">${O.found.map(d => row(d, `${d.pay.src === 'bank' ? 'תשלום בבנק' : 'חיוב בכרטיס'} ב־${dHe(d.pay.date)}, ${money(d.pay.amount)}. לא נספרת בחוב.`)).join('')}</div>` : ''}
+     ${O.found.length ? `<h3 style="margin:16px 0 4px">שולמו, ועוד לא סומנו במורנינג</h3><div class="list">${O.found.map(d => row(d, `${d.pay.src === 'bank' ? 'תשלום בבנק' : 'חיוב בכרטיס'} ב־${dHe(d.pay.date)}, ${money(d.pay.amount)}. לא נספרת בחוב.`, autoBtn(d))).join('')}</div>` : ''}
      ${O.said.length ? `<h3 style="margin:16px 0 4px">סימנת ששולמו</h3><div class="list">${O.said.map(d => row(d, 'לא נמצא תשלום בבנק או בכרטיס.', debtUndo(d))).join('')}</div>` : ''}
+     ${Object.keys(F.autopay || {}).length ? `<h3 style="margin:16px 0 4px">בהוראת קבע</h3><p class="small mute" style="margin:0 0 6px">החשבוניות של הספקים האלה לא מופיעות כחוב ולא שולחות התראה.</p><div class="list">${Object.entries(F.autopay).map(([k, a]) => `<div class="li"><span class="grow">${esc(a.name)}</span><button class="linkbtn" data-act="autoundo" data-id="${esc(k)}">ביטול</button></div>`).join('')}</div>` : ''}
      <p class="small mute">הכרטיס: היתרה לחיוב הבא${F.accounts ? '' : ' (לא נטענה ממורנינג)'}. ${F.bankIncError ? 'הבנק לא נטען, ולכן החשבוניות מוצגות רק לפי הסימון במורנינג. ' : 'חשבונית יורדת מהחוב לבד כשהתשלום שלה מופיע בבנק או בכרטיס. '}טיוטות שעוד לא אושרו לא נספרות.</p>`
   })
 }
@@ -1282,6 +1284,8 @@ const A = {
   incno: (id, b) => incSet(id, { inc: false }, 'נרשם: לא הכנסה', b),
   debtowe: (id, b) => debtSet(id, { st: 'owe' }, 'נוסף לחוב', b),
   debtpaid: (id, b) => debtSet(id, { st: 'paid' }, 'סומן כשולם', b),
+  autopay: async (id, b) => { if (await call('autopay', { id }, 'סומן: הוראת קבע', b)) await loadFin(false) },
+  autoundo: async (id, b) => { if (await call('autopay', { key: id, undo: true }, 'הסימון בוטל', b)) await loadFin(false) },
   debtundo: (id, b) => debtSet(id, { undo: true }, 'הסימון בוטל', b),
   incundo: (id, b) => incSet(id, { undo: true }, 'ההחלטה בוטלה', b),
   owelist: () => oweModal(),

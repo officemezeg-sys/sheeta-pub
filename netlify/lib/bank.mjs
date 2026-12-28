@@ -200,7 +200,10 @@ const GENERIC = /^כללי$/ // Morning's placeholder supplier: the name says no
 // owe (not paid), ask (marked as paid, no payment found: Ben decides), found (marked unpaid, but the payment is there),
 // said (Ben said it was paid).
 // Invoices that are paid as Morning says are left out.
-export function debtsOf(expenses, rows, dec = {}, upTo = '') {
+// auto: suppliers paid by standing order { key: { id, name } } (Ben, 28.12.2026): their invoices are never a debt to handle.
+const flat = s => String(s || '').replace(/[^a-z0-9א-ת]/gi, '').toLowerCase()
+export const isAuto = (e, auto = {}) => Object.values(auto).some(a => (a.id && a.id === e.supplierId) || (flat(a.name) && flat(a.name) === flat(e.supplier)))
+export function debtsOf(expenses, rows, dec = {}, upTo = '', auto = {}) {
   const pay = new Map(), out = []
   const tot = e => Math.abs(+e.total || 0), isDebt = e => +e.total > 0 && +e.docType !== 330
   const same = (a, b) => !GENERIC.test(a.supplier) && (a.supplierId && b.supplierId ? a.supplierId === b.supplierId : sameName(a.supplier, b.supplier))
@@ -223,7 +226,7 @@ export function debtsOf(expenses, rows, dec = {}, upTo = '') {
     if (hit) for (const e of hit) covered.add(e.id)
   }
   for (const e of expenses) {
-    if (!isDebt(e)) continue
+    if (!isDebt(e) || isAuto(e, auto)) continue
     const r = pay.get(e.id), d = dec[e.id]
     const row = { id: e.id, date: e.date, supplier: e.supplier, number: e.number, total: e.total, file: e.file || '', marked: !!e.paid, st: '', why: '', pay: r ? { date: r.date, amount: r.amount, src: r.src } : null, hint: null }
     if (r) { if (e.paid === false) out.push({ ...row, st: 'found', why: 'נמצא תשלום' }); continue } // money that left beats every mark
