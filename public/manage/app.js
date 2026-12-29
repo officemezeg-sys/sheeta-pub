@@ -288,9 +288,11 @@ function calcFin() {
   const inc = F.income || [], exp = F.expenses || [], bo = F.bankOut || [], pay = F.payroll || [], man = Object.entries(F.manual || {}).map(([id, r]) => ({ id, ...r }))
   // Buying the brewery from Jean is an investment, not a running cost (Ben, 21.12.2026): his invoices in Morning (20,000 ₪
   // or more before VAT) and bank transfers that say "רכישת מבשלת" stay out of the costs and the result, on a line of their own.
-  // Their VAT still counts in the VAT report. A transfer without an invoice in Morning counts in full until the invoice is approved.
+  // Their VAT still counts in the VAT report. A transfer without an invoice in Morning counts without its VAT too
+  // (277,300 ₪ = 235,000 + VAT; Ben, 29.12.2026: the purchase is 335,000 ₪), but that VAT waits for the invoice to enter the VAT report.
+  const vr = 1 + (+(F.settings || {}).vatRate || 18) / 100
   const acq = [...exp.filter(isAcqE).map(e => ({ key: 'e:' + e.id, date: e.date, amount: +e.exVat || 0, vat: +e.vat || 0, total: +e.total || 0, doc: true, number: e.number, who: e.supplier, paid: e.paid !== false })),
-    ...(F.bankAcq || bo.filter(isAcqB)).map(r => ({ key: 'b:' + r.id, date: r.date, amount: +r.amount || 0, vat: 0, total: +r.amount || 0, doc: false, draft: !!r.draft, who: r.name, desc: r.desc }))].sort((a, b) => (a.date < b.date ? -1 : 1))
+    ...(F.bankAcq || bo.filter(isAcqB)).map(r => ({ key: 'b:' + r.id, date: r.date, amount: r2((+r.amount || 0) / vr), vat: r2((+r.amount || 0) - r2((+r.amount || 0) / vr)), total: +r.amount || 0, doc: false, draft: !!r.draft, who: r.name, desc: r.desc }))].sort((a, b) => (a.date < b.date ? -1 : 1))
   const L = F.loan && +F.loan.amount > 0 ? F.loan : null, curM = S.today.slice(0, 7)
   const loanM = m => (!L || m < L.from || m > curM || (+L.n > 0 && mDiff(L.from, m) >= +L.n) ? 0 : +L.amount)
   const expOp = exp.filter(e => !isAcqE(e)), boOp = bo.filter(r => !isAcqB(r) && !(L && isLoanB(r)))
@@ -861,10 +863,10 @@ function acqModal() {
   if (!FIN) return
   const A = FIN.acq, noDoc = A.filter(a => !a.doc)
   openM(() => `<h2>רכישת המבשלה</h2><p class="mute" style="margin-top:4px">השקעה ולא הוצאה שוטפת, ולכן לא נספרת בהוצאות ובתוצאה של החודש. מע״מ מחשבוניות של ז'אן נכנס לקיזוז בדיווח המע״מ.</p>
-   <div class="kpis two">${kpi("שולם לז'אן עד היום", money(sum(A, a => a.total)), (A.length === 1 ? 'תשלום אחד' : A.length + ' תשלומים') + ', כולל מע״מ')}${kpi('נספר כהשקעה', money(sum(A, a => a.amount)), A.some(a => !a.doc) ? 'בלי מע״מ כשיש חשבונית, ובסכום המלא כשאין' : 'בלי מע״מ')}</div>
-   <div class="card scroll"><table class="t2"><thead><tr><th>תאריך</th><th>מה</th><th class="n">בלי מע״מ</th><th class="n">מע״מ</th><th class="n">סה״כ</th></tr></thead><tbody>${A.map(a => `<tr><td class="t">${dHe(a.date)}</td><td>${a.doc ? `חשבונית ${esc(a.number)} במורנינג · ${esc(a.who)}${a.paid ? '' : ' <span class="pill warn">לא סומנה ששולמה</span>'}` : `העברה בבנק · ${esc(a.desc || a.who)} <span class="pill warn">${a.draft ? 'החשבונית עוד טיוטה במורנינג' : 'אין חשבונית במורנינג'}</span>`}</td><td class="n">${a.doc ? money(a.amount) : '—'}</td><td class="n">${a.doc ? money(a.vat) : '—'}</td><td class="n">${money(a.total)}</td></tr>`).join('')}</tbody>
-   <tfoot><tr><td></td><td>סה״כ</td><td class="n">${A.some(a => a.doc) ? money(sum(A.filter(a => a.doc), a => a.amount)) : '—'}</td><td class="n">${A.some(a => a.doc) ? money(sum(A, a => a.vat)) : '—'}</td><td class="n">${money(sum(A, a => a.total))}</td></tr></tfoot></table></div>
-   ${noDoc.length ? `<p class="small" style="margin:10px 0 0">${noDoc.length === 1 ? 'להעברה אחת' : 'ל־' + noDoc.length + ' העברות'} אין עדיין חשבונית במורנינג, אז ${noDoc.length === 1 ? 'היא נספרת' : 'הן נספרות'} כאן בסכום המלא, כולל מע״מ. כשמעלים את החשבונית של ז'אן למורנינג, מאשרים ומסמנים ששולמה בהעברה בנקאית, השורה מתחלפת בחשבונית: הסכום בלי מע״מ, והמע״מ נכנס לקיזוז.</p>` : ''}`)
+   <div class="kpis two">${kpi("שולם לז'אן עד היום", money(sum(A, a => a.total)), (A.length === 1 ? 'תשלום אחד' : A.length + ' תשלומים') + ', כולל מע״מ')}${kpi('נספר כהשקעה', money(sum(A, a => a.amount)), 'בלי מע״מ')}</div>
+   <div class="card scroll"><table class="t2"><thead><tr><th>תאריך</th><th>מה</th><th class="n">בלי מע״מ</th><th class="n">מע״מ</th><th class="n">סה״כ</th></tr></thead><tbody>${A.map(a => `<tr><td class="t">${dHe(a.date)}</td><td>${a.doc ? `חשבונית ${esc(a.number)} במורנינג · ${esc(a.who)}${a.paid ? '' : ' <span class="pill warn">לא סומנה ששולמה</span>'}` : `העברה בבנק · ${esc(a.desc || a.who)} <span class="pill warn">${a.draft ? 'החשבונית עוד טיוטה במורנינג' : 'אין חשבונית במורנינג'}</span>`}</td><td class="n">${money(a.amount)}</td><td class="n">${money(a.vat)}</td><td class="n">${money(a.total)}</td></tr>`).join('')}</tbody>
+   <tfoot><tr><td></td><td>סה״כ</td><td class="n">${money(sum(A, a => a.amount))}</td><td class="n">${money(sum(A, a => a.vat))}</td><td class="n">${money(sum(A, a => a.total))}</td></tr></tfoot></table></div>
+   ${noDoc.length ? `<p class="small" style="margin:10px 0 0">${noDoc.length === 1 ? 'להעברה אחת' : 'ל־' + noDoc.length + ' העברות'} אין עדיין חשבונית במורנינג, אז המע״מ ${noDoc.length === 1 ? 'שלה' : 'שלהן'} כאן מחושב מהסכום שהועבר, ולא נכנס לקיזוז בדיווח המע״מ. כשמעלים את החשבונית של ז'אן למורנינג, מאשרים ומסמנים ששולמה בהעברה בנקאית, השורה מתחלפת בחשבונית, והמע״מ נכנס לקיזוז.</p>` : ''}`)
 }
 function loanLine() {
   const L = FIN.loan
