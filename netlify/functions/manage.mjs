@@ -7,6 +7,7 @@ import { payByRole, pubSales, notify, useStore as usePubStore } from './api.mjs'
 import { detect, count as depositCount, cfgOf, dueItems, quarterlyXlsx, annualXlsx, qRange, MATS } from '../lib/deposit.mjs'
 import { matchMail, ACCT_DOC, paidWithoutInvoice } from '../lib/books.mjs'
 import { matchCharges, normTx, matchIncome, receiptsDue, receiptBody, debtsOf } from '../lib/bank.mjs'
+import { dropTwins } from '../lib/bank.mjs'
 import { scanMail, mailFiles, sendMails, testMail, mailError, sentReport, msgKey } from '../lib/mail.mjs'
 
 const TZ = 'Asia/Jerusalem'
@@ -202,7 +203,8 @@ async function morningAll(path, body) {
 
 /* income documents: amounts, open balance, client, and the liters of beer on each line */
 const DOC_NAMES = { 10: 'הצעת מחיר', 100: 'הזמנה', 200: 'תעודת משלוח', 300: 'חשבון עסקה', 305: 'חשבונית מס', 320: 'חשבונית מס/קבלה', 330: 'חשבונית זיכוי', 400: 'קבלה' }
-const NOT = /כוס|גז|שמרים|סיור|סדנ|אירוע|הובל|משלוח|פיקדון|פקדון|ברמן|קוקטייל|שירותי בר/
+const SHIP = /הובל|משלוח/ // a delivery fee, unless the line is priced by the liter: "משלוח חביות", 540 × 17.5 ₪ is beer
+const NOT = /כוס|גז|שמרים|סיור|סדנ|אירוע|פיקדון|פקדון|ברמן|קוקטייל|שירותי בר/
 const PACK = /בקבוק|פחית|פחיות|bottle|\bcans?\b/i
 const ML = /(\d{3,4})\s*(?:מ["״']?ל|ml)/i
 const LTR = /(\d+(?:[.,]\d+)?)\s*(?:ליטר|ל["׳']|ltr|lt|l)(?![a-z])/i
@@ -216,6 +218,7 @@ function normDoc(d, kegL) {
     const dp = q > 0 ? detect(t) : null // cans and bottles, for the deposit report
     if (dp) packs.push({ i, text: t.trim().slice(0, 120), qty: q, ...dp })
     if (NOT.test(t) || !(q > 0)) continue
+    if (SHIP.test(t) && !(p >= 10 && p <= 35 && q >= 20)) continue
     let got = false
     if (PACK.test(t)) {
       const ml = t.match(ML), lt = t.match(LTR)
@@ -274,15 +277,16 @@ export function advOf(income, clientId) {
   return out
 }
 function normExpense(e) {
-  const credit = Number(e.documentType) === 330 && Number(e.amountLocal ?? e.amount) > 0 ? -1 : 1
+  // A supplier's credit note always comes off. Morning gives its business amounts already negative and the plain ones positive.
+  const sg = v => (Number(e.documentType) === 330 ? -Math.abs(Number(v)) : Number(v))
   const date = String(e.date || '')
   const sup = (e.supplier && e.supplier.name) || (e.data && e.data.supplier && e.data.supplier.name) || ''
   return {
     id: String(e.id), date, month: date.slice(0, 7), reportMonth: String(e.reportingDate || '').slice(0, 7),
     supplier: sup.replace(/\s+/g, ' ').trim(), supplierId: (e.supplier && e.supplier.id) || '',
     category: (e.accountingClassification && e.accountingClassification.title) || 'ללא סיווג', docType: Number(e.documentType), number: String(e.number ?? ''),
-    exVat: credit * Number(e.businessAmountExcludeVat ?? e.amountExcludeVat ?? 0), vat: credit * Number(e.businessVat ?? e.vat ?? 0),
-    deductibleVat: credit * Number(e.deductibleVat ?? e.vat ?? 0), total: credit * Number(e.businessAmount ?? e.amountLocal ?? e.amount ?? 0),
+    exVat: sg(e.businessAmountExcludeVat ?? e.amountExcludeVat ?? 0), vat: sg(e.businessVat ?? e.vat ?? 0),
+    deductibleVat: sg(e.deductibleVat ?? e.vat ?? 0), total: sg(e.businessAmount ?? e.amountLocal ?? e.amount ?? 0),
     created: Number(e.creationDate || 0) * 1000, file: String(e.url || ''), paid: Number(e.paymentType) > 0, payType: Number(e.paymentType) || 0,
   }
 }
@@ -296,7 +300,7 @@ function normDraft(x) {
     empty: !(Number(e.amount) > 0), defaults: !!x.hasDefaultValues, file: String(x.url || ''),
   }
 }
-const CACHE_V = 6 // 6: how each expense was paid (payType). 5: advances on each income document (adv, advUsed). 4: business id, and whether each expense was paid. 2: income documents keep their can and bottle lines (packs). 3: creation time and file links, for the accountant report
+const CACHE_V = 7 // 7: supplier credits taken off, beer lines that mention a delivery. 6: how each expense was paid (payType). 5: advances on each income document (adv, advUsed). 4: business id, and whether each expense was paid. 2: income documents keep their can and bottle lines (packs). 3: creation time and file links, for the accountant report
 async function morningCache(force) {
   const cache = await read('cache/morning')
   let m = cache
@@ -334,7 +338,7 @@ async function gw(path, biz) {
   }
 }
 // Until Morning lets the API key into its gateway (it answers 403), the transactions come in through bankFeed below.
-const obOf = (tx, accounts, src) => ({ at: Date.now(), src, tx: tx.map(r => ({ ...normTx(r), inTx: Number(r.amount) > 0 ? { id: String(r.id), amount: +r.amount, src: r.source === 'bank' ? 'bank' : 'ccard', date: String(r.transactionDate || r.valueDate || '').slice(0, 10), name: String(r.debtorName || r.name || r.creditorName || '').replace(/\s+/g, ' ').trim(), desc: String(r.description || '').replace(/\s+/g, ' ').trim() } : null })), accounts })
+const obOf = (tx, accounts, src) => ({ at: Date.now(), src, tx: dropTwins(tx).map(r => ({ ...normTx(r), inTx: Number(r.amount) > 0 ? { id: String(r.id), amount: +r.amount, src: r.source === 'bank' ? 'bank' : 'ccard', date: String(r.transactionDate || r.valueDate || '').slice(0, 10), name: String(r.debtorName || r.name || r.creditorName || '').replace(/\s+/g, ' ').trim(), desc: String(r.description || '').replace(/\s+/g, ' ').trim() } : null })), accounts })
 async function obCache(force, biz) {
   const c = await read('cache/bank')
   if (!force && c && c.biz === biz && Date.now() - c.at < 30 * 60e3) return c
@@ -401,7 +405,7 @@ async function finance(sess, url) {
   let payroll = [], payrollError = ''
   try {
     usePubStore(pubStore())
-    const out = await payByRole('מבשלה', '2026-10', null)
+    const out = await payByRole(null, '2026-10', null) // the pub's staff too, since the pub's sales are counted as income (Ben, 29.12.2026)
     payroll = out.rows
   } catch (e) { payrollError = 'השכר מאפליקציית הפאב לא נטען' ; console.error('payroll', e) }
   const [manual, liters, rates, settings, acct, loanRaw] = await Promise.all(['fin/manual', 'fin/liters', 'fin/rates', 'settings', ACCT, 'fin/loan'].map(read))
@@ -1309,7 +1313,7 @@ export async function bankFeed(req) {
   const rows = (Array.isArray(b.tx) ? b.tx : []).filter(r => r && r.id && Number.isFinite(Number(r.amount)) && /^\d{4}-\d{2}-\d{2}/.test(String(r.valueDate || r.date || '')))
   const from = String(b.from || ''), to = String(b.to || '')
   if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) bad('חסרים from ו־to')
-  const keep = ['id', 'source', 'amount', 'resourceId', 'creditorName', 'debtorName', 'name', 'description', 'valueDate', 'transactionDate', 'bookingDate', 'date', 'bookingStatus', 'type']
+  const keep = ['id', 'source', 'amount', 'resourceId', 'creditorName', 'debtorName', 'name', 'description', 'valueDate', 'transactionDate', 'bookingDate', 'date', 'bookingStatus', 'type', 'createdAt']
   const slim = r => Object.fromEntries(keep.filter(k => r[k] != null).map(k => [k, typeof r[k] === 'string' ? r[k].slice(0, 200) : r[k]]))
   let n = 0
   await mutate('bank/feed', d => {
