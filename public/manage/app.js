@@ -284,15 +284,18 @@ const isAcqB = r => ACQ_TXT.test((r.desc || '') + ' ' + (r.name || ''))
 const LOAN_TXT = /הלוואה|הלואה/, LOAN_CAT = 'החזר הלוואה'
 const isLoanB = r => LOAN_TXT.test((r.desc || '') + ' ' + (r.name || ''))
 const mDiff = (a, b) => { const [y1, m1] = a.split('-').map(Number), [y2, m2] = b.split('-').map(Number); return (y2 - y1) * 12 + m2 - m1 }
+// Purchase transfers whose invoice Ben gave the accountant directly, so it must not be entered in Morning again (Ben, 29.12.2026).
+// Their VAT counts in the VAT report by the transfer's month. If the invoice does reach Morning, it replaces the transfer and nothing counts twice.
+const ACQ_ACCT = { '2026-09-17': 277300 }
 function calcFin() {
   const inc = F.income || [], exp = F.expenses || [], bo = F.bankOut || [], pay = F.payroll || [], man = Object.entries(F.manual || {}).map(([id, r]) => ({ id, ...r }))
   // Buying the brewery from Jean is an investment, not a running cost (Ben, 21.12.2026): his invoices in Morning (20,000 ₪
   // or more before VAT) and bank transfers that say "רכישת מבשלת" stay out of the costs and the result, on a line of their own.
   // Their VAT still counts in the VAT report. A transfer without an invoice in Morning counts without its VAT too
-  // (277,300 ₪ = 235,000 + VAT; Ben, 29.12.2026: the purchase is 335,000 ₪), but that VAT waits for the invoice to enter the VAT report.
+  // (277,300 ₪ = 235,000 + VAT; Ben, 29.12.2026: the purchase is 335,000 ₪), but that VAT enters the VAT report only with an invoice, in Morning or at the accountant (ACQ_ACCT).
   const vr = 1 + (+(F.settings || {}).vatRate || 18) / 100
   const acq = [...exp.filter(isAcqE).map(e => ({ key: 'e:' + e.id, date: e.date, amount: +e.exVat || 0, vat: +e.vat || 0, total: +e.total || 0, doc: true, number: e.number, who: e.supplier, paid: e.paid !== false })),
-    ...(F.bankAcq || bo.filter(isAcqB)).map(r => ({ key: 'b:' + r.id, date: r.date, amount: r2((+r.amount || 0) / vr), vat: r2((+r.amount || 0) - r2((+r.amount || 0) / vr)), total: +r.amount || 0, doc: false, draft: !!r.draft, who: r.name, desc: r.desc }))].sort((a, b) => (a.date < b.date ? -1 : 1))
+    ...(F.bankAcq || bo.filter(isAcqB)).map(r => ({ key: 'b:' + r.id, date: r.date, amount: r2((+r.amount || 0) / vr), vat: r2((+r.amount || 0) - r2((+r.amount || 0) / vr)), total: +r.amount || 0, doc: false, acct: ACQ_ACCT[r.date] === +r.amount, draft: !!r.draft, who: r.name, desc: r.desc }))].sort((a, b) => (a.date < b.date ? -1 : 1))
   const L = F.loan && +F.loan.amount > 0 ? F.loan : null, curM = S.today.slice(0, 7)
   const loanM = m => (!L || m < L.from || m > curM || (+L.n > 0 && mDiff(L.from, m) >= +L.n) ? 0 : +L.amount)
   const expOp = exp.filter(e => !isAcqE(e)), boOp = bo.filter(r => !isAcqB(r) && !(L && isLoanB(r)))
@@ -357,6 +360,7 @@ function calcFin() {
   const gv = p => vat[p] || (vat[p] = { period: p, out: 0, inn: 0 })
   for (const d of inc) if (isInc(d) && d.month) gv(per(d.month)).out += sg(d) * Math.abs(+d.vat || 0)
   for (const e of exp) { const m = e.reportMonth || e.month; if (m) gv(per(m)).inn += +e.deductibleVat || 0 }
+  for (const a of acq) if (a.acct) gv(per(a.date.slice(0, 7))).inn += a.vat
   // fixed monthly costs that should appear
   const EXPECTED = [['שכר', ['שכר', 'משכורת']], ['מאלט, כשות ושמרים', ['נפתלי', 'מאלט', 'לתת', 'כשות', 'שמרים']], ['חשמל', ['חשמל']], ['ביטוח', ['ביטוח']], ['רכב ודלק', ['דלק', 'רכב', 'ליסינג']]]
   const missing = m => EXPECTED.filter(([item, w]) => { const hit = t => w.some(x => String(t).includes(x)); return !(exp.some(e => e.month === m && hit(e.supplier + ' ' + e.category)) || man.some(r => r.month === m && hit((r.item || '') + ' ' + (r.note || ''))) || (item === 'שכר' && pay.some(r => r.month === m && r.total > 0))) }).map(x => x[0])
@@ -861,10 +865,10 @@ function incModal() {
 }
 function acqModal() {
   if (!FIN) return
-  const A = FIN.acq, noDoc = A.filter(a => !a.doc)
+  const A = FIN.acq, noDoc = A.filter(a => !a.doc && !a.acct)
   openM(() => `<h2>רכישת המבשלה</h2><p class="mute" style="margin-top:4px">השקעה ולא הוצאה שוטפת, ולכן לא נספרת בהוצאות ובתוצאה של החודש. מע״מ מחשבוניות של ז'אן נכנס לקיזוז בדיווח המע״מ.</p>
    <div class="kpis two">${kpi("שולם לז'אן עד היום", money(sum(A, a => a.total)), (A.length === 1 ? 'תשלום אחד' : A.length + ' תשלומים') + ', כולל מע״מ')}${kpi('נספר כהשקעה', money(sum(A, a => a.amount)), 'בלי מע״מ')}</div>
-   <div class="card scroll"><table class="t2"><thead><tr><th>תאריך</th><th>מה</th><th class="n">בלי מע״מ</th><th class="n">מע״מ</th><th class="n">סה״כ</th></tr></thead><tbody>${A.map(a => `<tr><td class="t">${dHe(a.date)}</td><td>${a.doc ? `חשבונית ${esc(a.number)} במורנינג · ${esc(a.who)}${a.paid ? '' : ' <span class="pill warn">לא סומנה ששולמה</span>'}` : `העברה בבנק · ${esc(a.desc || a.who)} <span class="pill warn">${a.draft ? 'החשבונית עוד טיוטה במורנינג' : 'אין חשבונית במורנינג'}</span>`}</td><td class="n">${money(a.amount)}</td><td class="n">${money(a.vat)}</td><td class="n">${money(a.total)}</td></tr>`).join('')}</tbody>
+   <div class="card scroll"><table class="t2"><thead><tr><th>תאריך</th><th>מה</th><th class="n">בלי מע״מ</th><th class="n">מע״מ</th><th class="n">סה״כ</th></tr></thead><tbody>${A.map(a => `<tr><td class="t">${dHe(a.date)}</td><td>${a.doc ? `חשבונית ${esc(a.number)} במורנינג · ${esc(a.who)}${a.paid ? '' : ' <span class="pill warn">לא סומנה ששולמה</span>'}` : `העברה בבנק · ${esc(a.desc || a.who)} ${a.acct ? '<span class="pill">החשבונית אצל רואה החשבון</span>' : `<span class="pill warn">${a.draft ? 'החשבונית עוד טיוטה במורנינג' : 'אין חשבונית במורנינג'}</span>`}`}</td><td class="n">${money(a.amount)}</td><td class="n">${money(a.vat)}</td><td class="n">${money(a.total)}</td></tr>`).join('')}</tbody>
    <tfoot><tr><td></td><td>סה״כ</td><td class="n">${money(sum(A, a => a.amount))}</td><td class="n">${money(sum(A, a => a.vat))}</td><td class="n">${money(sum(A, a => a.total))}</td></tr></tfoot></table></div>
    ${noDoc.length ? `<p class="small" style="margin:10px 0 0">${noDoc.length === 1 ? 'להעברה אחת' : 'ל־' + noDoc.length + ' העברות'} אין עדיין חשבונית במורנינג, אז המע״מ ${noDoc.length === 1 ? 'שלה' : 'שלהן'} כאן מחושב מהסכום שהועבר, ולא נכנס לקיזוז בדיווח המע״מ. כשמעלים את החשבונית של ז'אן למורנינג, מאשרים ומסמנים ששולמה בהעברה בנקאית, השורה מתחלפת בחשבונית, והמע״מ נכנס לקיזוז.</p>` : ''}`)
 }
