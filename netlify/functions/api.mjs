@@ -979,6 +979,7 @@ function payCalc(p, c, now) {
   for (let i = 0; i < work; i++) { let m = i < thr ? 1 : i < thr + 120 ? 1.25 : 1.5; if (sb[i]) m += 0.5; w += m }
   return { min: work, w }
 }
+// role null: every employee, each row with the main role.
 export async function payByRole(role, from, to) {
   const now = Date.now(), cur = monthOf(now)
   if (!ymOK(to) || to > cur) to = cur
@@ -987,7 +988,7 @@ export async function payByRole(role, from, to) {
   const months = []; for (let m = from; m <= to && months.length < 24; m = ymAdd(m, 1)) months.push(m)
   const [cfg, staff, pay] = (await Promise.all(['cfg', 'staff', 'pay'].map(read))).map(x => x || {})
   const c = { ...PAY_DEF, ...cfg }
-  const ids = Object.keys(staff).filter(id => staff[id] && String(staff[id].role || '') === role)
+  const ids = Object.keys(staff).filter(id => staff[id] && (role === null || String(staff[id].role || '') === role))
   const byE = {}
   if (ids.length) {
     const docs = await Promise.all([...months, ymAdd(months[months.length - 1], 1)].map(m => read('time/' + m)))
@@ -1008,7 +1009,7 @@ export async function payByRole(role, from, to) {
     let min = 0, w = 0; const days = new Set()
     for (const p of ps) { const k = payCalc(p, c, now); min += k.min; w += k.w; const q = parts(p.in); days.add(q.year + q.month + q.day) }
     const wage = monthly ? (+pr.salary || 0) : (+pr.rate || 0) * w / 60, travel = (+pr.travel || 0) * days.size
-    rows.push({ month: ym, employee: String(e.name || ''), pay_type: monthly ? 'monthly' : 'hourly', shifts: ps.length, hours: r2(min / 60), wage: r2(wage), travel: r2(travel), total: r2(wage + travel) })
+    rows.push({ month: ym, employee: String(e.name || ''), ...(role === null ? { role: String(e.role || '') } : {}), pay_type: monthly ? 'monthly' : 'hourly', shifts: ps.length, hours: r2(min / 60), wage: r2(wage), travel: r2(travel), total: r2(wage + travel) })
   }
   return { role, from: months[0], to: months[months.length - 1], updated_at: new Date(now).toISOString(), basis: 'gross pay before employer costs, as on the app pay screen', rows }
 }

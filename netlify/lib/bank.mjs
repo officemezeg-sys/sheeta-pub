@@ -21,7 +21,7 @@ export function sameName(a, b) {
 export function noDoc(t) {
   const n = `${t.name || ''} ${t.desc || ''}`
   if (/אמריקן אקספרס|ישראכרט|כאל |לאומי קארד|מקס איט/.test(n) && t.src === 'bank') return 'תשלום חשבון הכרטיס (החיובים עצמם נבדקים אחד אחד)'
-  if (/משכורת|שכר עבודה/.test(n)) return 'שכר'
+  if (/משכורת|(?<![א-ת])שכר(?![א-ת])(?!\s*(?:טרח|דירה|לימוד))/.test(n)) return 'שכר'
   if (/ביטוח לאומי|מס הכנסה|מע"מ|מעמ תשלום|רשות המסים/.test(n)) return 'מסים ותשלומי חובה'
   if (/ע\.מפעולות|עמלת|השלמה למינ|דמי ניהול חשבון/.test(n)) return 'עמלות בנק'
   if (/דמי כרטיס/.test(n)) return 'דמי כרטיס'
@@ -56,11 +56,18 @@ export function matchCharges(tx, docs) {
     if (best) { used.add(best.d.key); rows.push({ t, st: 'match', docs: [best.d] }); continue }
     rows.push({ t, st: 'open', docs: [] })
   }
+  // a supplier paid months after the invoice (שוטף + 60): the same name and amount, once every closer pair is taken
+  for (const r of rows) {
+    if (r.st !== 'open') continue
+    const d = docs.filter(d => !used.has(d.key) && sameName(d.supplier, r.t.name) && Math.abs(Math.abs(+d.total || 0) - r.t.amount) <= 1 && dayMs(r.t.date) >= dayMs(d.date) && gap(d.date, r.t.date) <= LATE_PAY)
+      .sort((a, b) => (a.date < b.date ? 1 : -1))[0]
+    if (d) { used.add(d.key); r.st = 'match'; r.docs = [d] }
+  }
   // one payment for several documents of one supplier (a transfer, or a standing order like Bezeq's)
   for (const r of rows) {
     if (r.st !== 'open') continue
     const c = docs.filter(d => !used.has(d.key) && sameName(d.supplier, r.t.name) && gap(d.date, r.t.date) <= 60).slice(0, 12)
-    const hit = subset(c, r.t.amount)
+    const n = parts(r.t), hit = subset(c, r.t.amount * n) // in N payments: the invoices add up to all of them
     if (hit) { for (const d of hit) used.add(d.key); r.st = 'match'; r.docs = hit }
   }
   return { rows, spare: docs.filter(d => !used.has(d.key)) }
@@ -236,4 +243,24 @@ export function debtsOf(expenses, rows, dec = {}, upTo = '') {
     out.push({ ...row, st: 'ask', why: 'רשום במורנינג כשולם, ולא נמצא תשלום', hint: rc ? { number: rc.number, date: rc.date, total: rc.total } : null })
   }
   return out.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
+}
+
+/* ---------- the same money twice (checked on the real data, 29.12.2026) ---------- */
+// Morning can hold one card charge twice, when the card's charge day moves (20.1 and then 15.1): the same card, day, shop,
+// amount and text, with two charge days. Only the newer copy stays. Two real purchases alike share one charge day, so both stay.
+export function dropTwins(tx) {
+  const by = new Map(), day = r => String(r.valueDate || r.date || '').slice(0, 10)
+  for (const r of tx) {
+    if (r.source === 'bank' || !r.transactionDate) continue
+    const k = [r.resourceId, r.transactionDate, r.amount, r.creditorName || r.name, r.description || ''].join('|')
+    if (!by.has(k)) by.set(k, [])
+    by.get(k).push(r)
+  }
+  const drop = new Set()
+  for (const g of by.values()) {
+    if (new Set(g.map(day)).size < 2) continue
+    const keep = day([...g].sort((a, b) => (+b.createdAt || 0) - (+a.createdAt || 0) || (day(a) < day(b) ? -1 : 1))[0])
+    for (const r of g) if (day(r) !== keep) drop.add(r)
+  }
+  return tx.filter(r => !drop.has(r))
 }
