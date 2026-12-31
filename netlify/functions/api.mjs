@@ -1014,6 +1014,39 @@ export async function payByRole(role, from, to) {
   return { role, from: months[0], to: months[months.length - 1], updated_at: new Date(now).toISOString(), basis: 'gross pay before employer costs, as on the app pay screen', rows }
 }
 
+// Pub sales per business day with that day's pub labor, the same numbers as the manager's till screen (dayLabor in
+// public/index.html): hourly pay and travel of everyone who clocked in, without the brewery roles. Totals only, no names.
+export async function pubByDay(from, to) {
+  const now = Date.now(), bd = bizDay(now)
+  if (!dOK(to) || to > bd) to = bd
+  if (!dOK(from)) from = addDays(to, -90)
+  const sales = await pubSales(from, to)
+  from = sales.from; to = sales.to
+  const months = []; for (let m = from.slice(0, 7); m <= to.slice(0, 7) && months.length < 36; m = ymAdd(m, 1)) months.push(m)
+  const [cfg, staff, pay, ...times] = (await Promise.all(['cfg', 'staff', 'pay', ...[...months, ymAdd(months[months.length - 1], 1)].map(m => 'time/' + m)].map(read))).map(x => x || {})
+  const c = { ...PAY_DEF, ...cfg }, labor = {}, seen = new Set()
+  for (const d of times) for (const [eid, ps] of Object.entries(d)) {
+    const e = staff[eid]; if (!e || BREW.includes(String(e.role || ''))) continue
+    const pr = pay[eid] || {}
+    for (const [pid, p] of Object.entries(ps || {})) {
+      if (!p || !p.in || seen.has(eid + '/' + pid)) continue
+      const ds = bizDay(p.in); if (ds < from || ds > to) continue
+      seen.add(eid + '/' + pid)
+      const o = labor[ds] = labor[ds] || { min: 0, cost: 0, ppl: new Set() }, k = payCalc(p, c, now)
+      o.min += k.min
+      if (pr.type !== 'monthly') o.cost += (+pr.rate || 0) * k.w / 60
+      if (!o.ppl.has(eid)) { o.ppl.add(eid); o.cost += +pr.travel || 0 }
+    }
+  }
+  const r2 = v => Math.round(v * 100) / 100, till = {}
+  for (const x of sales.days) till[x.date] = x
+  const rows = [...new Set([...Object.keys(till), ...Object.keys(labor)])].sort().map(ds => {
+    const t = till[ds], l = labor[ds]
+    return { date: ds, weekday: DOWS[dowOf(ds)], total: t ? t.total : null, guests: t ? t.guests : null, staff: l ? l.ppl.size : 0, staff_hours: l ? r2(l.min / 60) : 0, staff_cost: l ? r2(l.cost) : 0 }
+  })
+  return { from, to, updated_at: new Date(now).toISOString(), closings_since: TILL_FROM, basis: 'till total as typed in the closing form; staff cost is gross pay and travel of hourly pub staff, before employer costs', days: rows, missing_closings: sales.missing }
+}
+
 const MCP_PROTO = ['2025-06-18', '2025-03-26', '2024-11-05']
 async function mcpKey(make) {
   const m = await read('sys/mcp'); if (m && m.key) return m.key
@@ -1037,6 +1070,18 @@ const MCP_TOOLS = [{
     },
   },
   annotations: { title: 'שכר לפי תפקיד', readOnlyHint: true, openWorldHint: false },
+}, {
+  name: 'pub_sales_by_day',
+  title: 'קופת הפאב לפי יום',
+  description: 'Read-only. The Sheeta pub till closings, one row per business day: date, weekday, total (till total in ILS as typed in the closing form; null when the day has no closing), guests, staff (how many clocked in), staff_hours and staff_cost (gross, hourly pub staff). Also lists worked days with no closing. No employee names.',
+  inputSchema: {
+    type: 'object', additionalProperties: false,
+    properties: {
+      from: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'First day, YYYY-MM-DD. Default: 90 days before the last one' },
+      to: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'Last day, YYYY-MM-DD. Default and latest: today' },
+    },
+  },
+  annotations: { title: 'קופת הפאב לפי יום', readOnlyHint: true, openWorldHint: false },
 }]
 async function mcp(req, key) {
   const k = await mcpKey(false)
@@ -1051,20 +1096,20 @@ async function mcp(req, key) {
     if (m.method === 'initialize') return ok({
       protocolVersion: MCP_PROTO.includes(p.protocolVersion) ? p.protocolVersion : MCP_PROTO[0],
       capabilities: { tools: { listChanged: false } },
-      serverInfo: { name: 'sheeta-pub', title: 'שיטה · משמרות הפאב', version: '1.0.0' },
-      instructions: 'Read-only pay totals from the Sheeta pub staff app, by main role. Nothing here can change the app.',
+      serverInfo: { name: 'sheeta-pub', title: 'שיטה · משמרות הפאב', version: '1.1.0' },
+      instructions: 'Read-only data from the Sheeta pub staff app: pay totals by main role, and the pub till closings by day. Nothing here can change the app.',
     })
     if (m.method === 'ping') return ok({})
     if (m.method === 'tools/list') return ok({ tools: MCP_TOOLS })
     if (m.method === 'tools/call') {
-      if (p.name !== 'payroll_by_role') return err(-32602, 'Unknown tool: ' + clean(p.name, 60))
+      if (p.name !== 'payroll_by_role' && p.name !== 'pub_sales_by_day') return err(-32602, 'Unknown tool: ' + clean(p.name, 60))
       const a = p.arguments || {}
       try {
-        const out = await payByRole(clean(a.role, 40) || 'מבשלה', a.from, a.to)
+        const out = p.name === 'pub_sales_by_day' ? await pubByDay(a.from, a.to) : await payByRole(clean(a.role, 40) || 'מבשלה', a.from, a.to)
         return ok({ content: [{ type: 'text', text: JSON.stringify(out) }], structuredContent: out, isError: false })
       } catch (e) {
-        console.error('mcp payroll', e)
-        return ok({ content: [{ type: 'text', text: 'Could not read the pay data right now. Try again in a minute.' }], isError: true })
+        console.error('mcp ' + p.name, e)
+        return ok({ content: [{ type: 'text', text: 'Could not read the data right now. Try again in a minute.' }], isError: true })
       }
     }
     return err(-32601, 'Method not found')
